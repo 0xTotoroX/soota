@@ -1,7 +1,7 @@
 """Task entry and offline capability discovery.
 
 [INPUT]: CLI options, settings, input parsing and provider selection.
-[OUTPUT]: ingest/capabilities; validated persistent task settings or legacy ingest.
+[OUTPUT]: ingest/capabilities; validated and frozen task storage roots or legacy ingest.
 [POS]: tasks entry; runner executes explicit goals and bounded batches.
 [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 """
@@ -18,12 +18,11 @@ from pydantic import ValidationError
 
 from soota.billing import selected_provider
 from soota.config import SootaSettings
-from soota.errors import InputError, SourceError
+from soota.errors import InputError
 from soota.features import read_params
 from soota.models import CommandResult, TranscriptMode
 from soota.providers.quotes import online_prices
-from soota.routing import recognize
-from soota.tasks.inputs import parse_inputs, parse_outputs
+from soota.tasks.inputs import parse_inputs, parse_outputs, source_for
 from soota.tasks.models import InputSpec, TaskSpec
 from soota.tasks.runner import execute
 
@@ -43,7 +42,12 @@ def execution_context(
     actual = (
         "local-input"
         if local_only
-        else actual or ("unbound-" + (scope or uuid4().hex) if provider in {"auto", "opencli", "opencli-mcp"} else None)
+        else actual
+        or (
+            "unbound-" + (scope or uuid4().hex)
+            if provider in {"auto", "opencli", "opencli-mcp", "baidu", "streaming"}
+            else None
+        )
     )
     identity = [
         provider,
@@ -52,6 +56,8 @@ def execution_context(
         settings.local.binary,
         settings.asr.model_dump(),
     ]
+    if provider == "baidu" or inputs and any(source_for(item).platform == "baidu_netdisk" for item in inputs):
+        identity.extend([settings.baidu.browser, settings.baidu.ego_space_id])
     return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
 
 
@@ -133,45 +139,7 @@ def ingest(
         )
     if type(workers) is not int or not 1 <= workers <= 8:
         raise InputError("workers 必须为 1–8 的整数。")
-    # Keep the established single-video default command contract. Explicit
-    # goals and new input types use the shared artifact task executor.
-    legacy = (
-        settings.storage.control_dir is None
-        and want is None
-        and optional is None
-        and inputs_file is None
-        and operation is None
-        and language is None
-        and destination is None
-        and vault is None
-        and max_items in {None, 1}
-        and input_format is None
-        and workers == 1
-    )
-    if legacy and url:
-        try:
-            source = recognize(url)
-            legacy = source.kind in {"video", "shortlink"}
-        except (InputError, SourceError):
-            legacy = False
-        if legacy:
-            from soota.pipeline import ingest as legacy_ingest
-
-            return legacy_ingest(
-                settings,
-                url,
-                provider=provider,
-                fallback=fallback,
-                transcript=transcript,
-                audio_provider=audio_provider,
-                output=output,
-                max_cost=max_cost,
-                dry_run=dry_run,
-                force=force,
-                prefer_youtube=prefer_youtube,
-                exclude_promotions=exclude_promotions,
-                exclude_ranges=exclude_ranges,
-            )
+    # 新任务默认只采集来源文件；旧 pipeline 和冻结请求继续保留兼容入口。
     spec = prepare_task(
         settings,
         url,
@@ -266,12 +234,37 @@ def prepare_task(
             raise InputError("原生参数需要 --operation。")
         inputs = parse_inputs(url, inputs_file)
     chosen = selected_provider(settings, provider)
+    parsed_outputs = parse_outputs(want, optional)
+    resolved_output = (output or settings.output_dir).expanduser().resolve()
+    resolved_control = settings.storage.control_dir.expanduser().resolve() if settings.storage.control_dir else None
+    if (
+        output is None
+        and {o.kind for o in parsed_outputs} == {"source"}
+        and resolved_control is not None
+        and resolved_control.parts[-3:] == (".lorelab", "state", "content")
+        and (resolved_control.parents[1] / "workspace.json").is_file()
+    ):
+        resolved_output = (resolved_control.parents[1] / "content").resolve()
+        resolved_control = None
+    elif output is None and settings.storage.media_dir is not None and any(
+        o.kind in {"video", "audio"} for o in parsed_outputs
+    ):
+        media_root = settings.storage.media_dir.expanduser().resolve()
+        if resolved_control is not None and media_root != resolved_output:
+            if media_root.is_relative_to(resolved_control) or resolved_control.is_relative_to(media_root):
+                raise InputError("原件根和控制根必须独立。")
+            # 相同来源的字幕和媒体任务可能使用不同原件根，各自冻结控制包位置。
+            media_control = resolved_control / "media-files"
+            if media_control.is_symlink():
+                raise InputError("媒体控制目录不能是符号链接。")
+            resolved_control = media_control
+        resolved_output = media_root
     try:
         spec = TaskSpec(
             inputs=inputs,
-            outputs=parse_outputs(want, optional),
-            output=(output or settings.output_dir).expanduser().resolve(),
-            control_dir=settings.storage.control_dir.expanduser().resolve() if settings.storage.control_dir else None,
+            outputs=parsed_outputs,
+            output=resolved_output,
+            control_dir=resolved_control,
             provider=chosen,
             fallback=fallback,
             audio_provider=audio_provider,
@@ -289,8 +282,18 @@ def prepare_task(
             min_height=min_height,
             allow_silent=allow_silent,
             force=force,
-            prefer_youtube=settings.content_selection.prefer_youtube if prefer_youtube is None else prefer_youtube,
-            exclude_promotions=(settings.content_selection.prefer_youtube if prefer_youtube is None else prefer_youtube)
+            prefer_youtube=(
+                False if want is None or "source" in want.split(",") else settings.content_selection.prefer_youtube
+            )
+            if prefer_youtube is None
+            else prefer_youtube,
+            exclude_promotions=(
+                False
+                if want is None or "source" in want.split(",")
+                else settings.content_selection.prefer_youtube
+                if prefer_youtube is None
+                else prefer_youtube
+            )
             if exclude_promotions is None
             else exclude_promotions,
             exclude_ranges=exclude_ranges or [],

@@ -1,6 +1,6 @@
 """
 [INPUT]: User config or read-only candidate documents, provider overrides and environment values.
-[OUTPUT]: Validated settings, explicit preference overlays and opt-in storage roots; previews never write files.
+[OUTPUT]: Validated preferences, browser selection and opt-in storage roots; previews never write files.
 [POS]: Shared configuration models and loading; credentials remain external.
 [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 """
@@ -70,7 +70,8 @@ class WeirConfig(BaseModel):
 class PriorityRule(BaseModel):
     model_config = ConfigDict(extra="forbid")
     mode: Literal["cost", "manual"] = "cost"
-    order: list[Literal["opencli-mcp", "opencli", "yt-dlp", "tikhub", "monid", "treg"]] = Field(default_factory=list)
+    order: list[Literal["opencli-mcp", "opencli", "yt-dlp", "baidu", "streaming", "tikhub", "monid", "treg"]] = Field(
+        default_factory=list)
 
     @field_validator("order")
     @classmethod
@@ -86,6 +87,12 @@ class OpenCLIConfig(BaseModel):
     timeout_seconds: float = Field(default=90, gt=0)
     max_output_bytes: int = Field(default=8_388_608, ge=1024)
     metadata_cache_seconds: int = Field(default=300, ge=0)
+
+
+class BaiduConfig(BaseModel):
+    browser: Literal["opencli", "ego"] = "opencli"
+    # Agent callers can reuse their current space; never close a caller-owned space.
+    ego_space_id: int | None = Field(default=None, gt=0, exclude=True)
 
 
 class OpenCLIMCPConfig(BaseModel):
@@ -117,9 +124,12 @@ class AudioConfig(BaseModel):
 class RoutingConfig(BaseModel):
     price_ttl_seconds: int = Field(default=86400, gt=0)
     disabled_providers: set[
-        Literal["opencli-mcp", "opencli", "yt-dlp", "tikhub", "monid", "treg", "weir", "downie", "http"]
+        Literal["opencli-mcp", "opencli", "yt-dlp", "baidu", "streaming", "tikhub", "monid", "treg",
+                "weir", "downie", "http"]
     ] = Field(default_factory=set)
-    default_provider: Literal["auto", "opencli-mcp", "opencli", "yt-dlp", "tikhub", "monid", "treg"] = "auto"
+    default_provider: Literal[
+        "auto", "opencli-mcp", "opencli", "yt-dlp", "baidu", "streaming", "tikhub", "monid", "treg"
+    ] = "auto"
     priorities: dict[str, dict[str, PriorityRule]] = Field(default_factory=dict)
 
     @field_validator("default_provider", mode="before")
@@ -138,6 +148,7 @@ class PaymentConfig(BaseModel):
 class StorageConfig(BaseModel):
     control_dir: Path | None = None
     jobs_dir: Path | None = None
+    media_dir: Path | None = None
 
 
 class SootaSettings(BaseModel):
@@ -153,6 +164,7 @@ class SootaSettings(BaseModel):
     treg: TregConfig = Field(default_factory=TregConfig)
     weir: WeirConfig = Field(default_factory=WeirConfig)
     opencli: OpenCLIConfig = Field(default_factory=OpenCLIConfig)
+    baidu: BaiduConfig = Field(default_factory=BaiduConfig)
     opencli_mcp: OpenCLIMCPConfig = Field(default_factory=OpenCLIMCPConfig)
     local: LocalProviderConfig = Field(default_factory=LocalProviderConfig)
     audio: AudioConfig = Field(default_factory=AudioConfig)
@@ -224,7 +236,9 @@ def _preferences(
             "content_selection": set(ContentSelectionConfig.model_fields),
             "audio": set(AudioConfig.model_fields),
             "opencli": set(OpenCLIConfig.model_fields),
+            "baidu": set(BaiduConfig.model_fields) - {"ego_space_id"},
             "opencli_mcp": set(OpenCLIMCPConfig.model_fields) - {"runtime_binary"},
+            "local": set(LocalProviderConfig.model_fields) - {"binary", "cookies_browser"},
             "tikhub": set(TikHubConfig.model_fields) - {"runtime_python"},
             "monid": set(MonidConfig.model_fields),
             "treg": set(TregConfig.model_fields),
@@ -237,7 +251,12 @@ def _preferences(
                 if not isinstance(values, dict):
                     raise ValueError("偏好配置节必须是表")
                 overlay[section] = {key: value for key, value in values.items() if key in keys}
-        for section, key in (("soota", "output_dir"), ("storage", "control_dir"), ("storage", "jobs_dir")):
+        for section, key in (
+            ("soota", "output_dir"),
+            ("storage", "control_dir"),
+            ("storage", "jobs_dir"),
+            ("storage", "media_dir"),
+        ):
             if key in overlay.get(section, {}):
                 value = Path(overlay[section][key]).expanduser()
                 overlay[section][key] = str((path.parent / value if not value.is_absolute() else value).resolve())
@@ -326,6 +345,12 @@ def load_settings(
             {**(data.get("weir") or {}), **provider_data.get("weir", {}), **preferences.get("weir", {})}
         )
         audio_config = AudioConfig.model_validate(data.get("audio") or {})
+        baidu_config = BaiduConfig.model_validate({
+            **(data.get("baidu") or {}),
+            **({"browser": os.environ["SOOTA_BAIDU_BROWSER"]} if "SOOTA_BAIDU_BROWSER" in os.environ else {}),
+            **({"ego_space_id": os.environ["SOOTA_BAIDU_EGO_SPACE_ID"]}
+               if "SOOTA_BAIDU_EGO_SPACE_ID" in os.environ else {}),
+        })
         mcp_config = OpenCLIMCPConfig.model_validate(
             {
                 **(data.get("opencli_mcp") or {}),
@@ -336,11 +361,31 @@ def load_settings(
                 ),
             }
         )
+        local_config = LocalProviderConfig.model_validate(
+            {
+                **(data.get("local") or {}),
+                **({"binary": os.environ["SOOTA_YTDLP_BINARY"]} if os.environ.get("SOOTA_YTDLP_BINARY") else {}),
+                **(
+                    {"cookies_browser": os.environ["SOOTA_YTDLP_COOKIES_BROWSER"]}
+                    if "SOOTA_YTDLP_COOKIES_BROWSER" in os.environ
+                    else {}
+                ),
+                **(
+                    {"max_output_bytes": os.environ["SOOTA_YTDLP_MAX_OUTPUT_BYTES"]}
+                    if os.environ.get("SOOTA_YTDLP_MAX_OUTPUT_BYTES")
+                    else {}
+                ),
+            }
+        )
     except (TypeError, ValueError) as exc:
-        raise InputError("来源或 opencli-mcp 配置无效，未执行任何请求。") from exc
+        raise InputError("来源、local 或 opencli-mcp 配置无效，未执行任何请求。") from exc
     output = _env_path("SOOTA_OUTPUT_DIR")
     storage_data = dict(data.get("storage") or {})
-    for key, variable in (("control_dir", "SOOTA_CONTROL_DIR"), ("jobs_dir", "SOOTA_JOBS_DIR")):
+    for key, variable in (
+        ("control_dir", "SOOTA_CONTROL_DIR"),
+        ("jobs_dir", "SOOTA_JOBS_DIR"),
+        ("media_dir", "SOOTA_MEDIA_DIR"),
+    ):
         value = _env_path(variable) or storage_data.get(key)
         if value is not None:
             value = Path(value).expanduser()
@@ -360,6 +405,7 @@ def load_settings(
         treg=treg_config,
         weir=weir_config,
         audio=audio_config,
+        baidu=baidu_config,
         content_selection=selection_config,
         tikhub=TikHubConfig(
             base_url=str((data.get("tikhub") or {}).get("base_url", "https://api.tikhub.io")),
@@ -373,10 +419,7 @@ def load_settings(
             }
         ),
         opencli_mcp=mcp_config,
-        local=LocalProviderConfig(
-            binary=os.environ.get("SOOTA_YTDLP_BINARY", "yt-dlp"),
-            cookies_browser=os.environ.get("SOOTA_YTDLP_COOKIES_BROWSER", "chrome"),
-        ),
+        local=local_config,
         asr=AsrConfig(
             engine=str((data.get("asr") or {}).get("engine", "auto")),
             model=str((data.get("asr") or {}).get("model", "base")),

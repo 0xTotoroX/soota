@@ -146,7 +146,7 @@ def create_plan(
     if not options.get("want"):
         raise InputError("规划需要 --want；由 Agent 将自然语言目标转换成采集目标，不在 CLI 内猜测。")
     base = prepare_task(settings, url, **options)
-    if base.wants - {"video", "audio", "transcript", "context", "markdown", "images", "data"}:
+    if base.wants - {"source", "video", "audio", "transcript", "context", "markdown", "images", "data"}:
         raise InputError("语义目标请交给 LoreLab；此处只规划采集任务。")
     base = _replace(
         base, routing=routing_snapshot(settings), audio_provider=base.audio_provider or settings.audio.provider

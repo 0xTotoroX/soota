@@ -5,9 +5,16 @@ import subprocess
 import pytest
 
 from soota.providers.opencli_patches import (
+    DAEMON_DUPLICATE_CONTEXT,
+    DAEMON_DUPLICATE_CONTEXT_ANCHOR,
     YOUTUBE_LIVE_TRACK,
     YOUTUBE_LIVE_TRACK_ANCHOR,
+    YOUTUBE_PLAYBACK_MUTE,
+    YOUTUBE_PLAYBACK_MUTE_ANCHOR,
+    YOUTUBE_SILENT_WATCH,
+    YOUTUBE_SILENT_WATCH_ANCHOR,
     YOUTUBE_TIMEDTEXT_FILTERS,
+    YOUTUBE_TRACK_FALLBACK_FILTERS,
     apply_managed_fixes,
 )
 
@@ -231,3 +238,239 @@ def test_live_track_upgrade_keeps_existing_patch_and_one_file_hash(tmp_path):
     manifest = json.loads((tmp_path / "soota-compatibility.json").read_text())
     assert manifest["patches"] == ["youtube-timedtext-optional-pot", "youtube-live-player-caption-url"]
     assert len(manifest["files"]) == 1
+
+
+def test_playback_mute_patch_mutes_player_and_media_elements_before_play(tmp_path):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node required for the managed JavaScript runtime regression")
+    source = (
+        """
+import assert from 'node:assert/strict';
+const events = [];
+const mediaEl = { muted: false };
+const document = { querySelectorAll: () => [mediaEl] };
+const track = { languageCode: 'zh' };
+const player = {
+    setOption: () => events.push('setOption'),
+    mute: () => events.push('mute'),
+    playVideo: () => events.push(mediaEl.muted ? 'playVideo:muted-dom' : 'playVideo:unmuted-dom'),
+};
+"""
+        + YOUTUBE_PLAYBACK_MUTE_ANCHOR
+        + """
+assert.deepEqual(
+    events,
+    EXPECT_MUTED ? ['setOption', 'mute', 'playVideo:muted-dom', 'mute'] : ['setOption', 'playVideo:unmuted-dom']
+);
+"""
+    )
+    path = tmp_path / RELATIVE
+    path.parent.mkdir(parents=True)
+    path.write_text(source)
+    script = tmp_path / "mute.mjs"
+    for patched in (False, True):
+        if patched:
+            apply_managed_fixes(tmp_path)
+        script.write_text(path.read_text().replace("EXPECT_MUTED", str(patched).lower()))
+        result = subprocess.run([node, str(script)], capture_output=True, text=True, timeout=10)
+        assert result.returncode == 0, result.stderr
+    assert YOUTUBE_PLAYBACK_MUTE in path.read_text()
+    manifest = json.loads((tmp_path / "soota-compatibility.json").read_text())
+    assert manifest["patches"] == ["youtube-mute-playback"]
+    before = path.read_bytes()
+    apply_managed_fixes(tmp_path)
+    assert path.read_bytes() == before
+
+
+def test_silent_watch_bootstrap_locks_media_mute_before_spa_navigation(tmp_path):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node required for the managed JavaScript runtime regression")
+    source = (
+        """
+import assert from 'node:assert/strict';
+const visits = [];
+const navEvents = [];
+const realStorage = { 'yt-player-volume': '{"data":"{\\"volume\\":90,\\"muted\\":false}"}' };
+class FakeStorage {
+    getItem(k) { return Object.hasOwn(realStorage, k) ? realStorage[k] : null; }
+    setItem(k, v) { realStorage[k] = v; }
+}
+globalThis.Storage = FakeStorage;
+globalThis.localStorage = new FakeStorage();
+class FakeMedia {
+    constructor() { this._m = false; this._v = 1; }
+    get muted() { return this._m; }
+    set muted(val) { this._m = val; }
+    get volume() { return this._v; }
+    set volume(val) { this._v = val; }
+    play() { return { muted: this._m, volume: this._v }; }
+}
+globalThis.HTMLMediaElement = FakeMedia;
+const media = new FakeMedia();
+const player = {
+    getOption: () => true,
+    setOption: () => {},
+    mute: () => { media.muted = true; },
+    getPlayerResponse: () => ({ videoDetails: { videoId: 'oPcMPWpdrlA' } }),
+};
+const app = { fire: (ev, detail) => navEvents.push({ ev, detail }) };
+globalThis.window = globalThis;
+globalThis.document = {
+    querySelectorAll: () => [media],
+    querySelector: (sel) => (sel === 'ytd-app' ? app : null),
+    getElementById: (id) => (id === 'movie_player' ? player : null),
+};
+const unwrapBrowserResult = (v) => v;
+const videoId = 'oPcMPWpdrlA';
+const watchUrl = 'https://www.youtube.com/watch?v=' + videoId;
+const page = {
+    goto: async (u) => visits.push(u),
+    wait: async () => {},
+    evaluate: async (code) => eval(code),
+};
+async function openWatch() {
+"""
+        + YOUTUBE_SILENT_WATCH_ANCHOR
+        + """
+}
+await openWatch();
+if (EXPECT_SILENT) {
+    assert.deepEqual(visits, ['https://www.youtube.com/results?search_query=']);
+    assert.equal(navEvents.length, 1);
+    assert.equal(navEvents[0].ev, 'yt-navigate');
+    assert.equal(navEvents[0].detail.endpoint.watchEndpoint.videoId, 'oPcMPWpdrlA');
+    assert.equal(JSON.parse(JSON.parse(localStorage.getItem('yt-player-volume')).data).muted, true);
+    localStorage.setItem('yt-player-volume', 'overwrite');
+    assert.ok(realStorage['yt-player-volume'].includes('"volume":90'));
+    media.muted = false;
+    media.volume = 0.85;
+    assert.deepEqual(media.play(), { muted: true, volume: 0 });
+} else {
+    assert.deepEqual(visits, [watchUrl]);
+}
+clearInterval(window.__sootaMuteTimer);
+"""
+    )
+    path = tmp_path / RELATIVE
+    path.parent.mkdir(parents=True)
+    path.write_text(source)
+    script = tmp_path / "silent_watch.mjs"
+    for patched in (False, True):
+        if patched:
+            apply_managed_fixes(tmp_path)
+        script.write_text(path.read_text().replace("EXPECT_SILENT", str(patched).lower()))
+        result = subprocess.run([node, str(script)], capture_output=True, text=True, timeout=10)
+        assert result.returncode == 0, result.stderr
+    assert YOUTUBE_SILENT_WATCH in path.read_text()
+    manifest = json.loads((tmp_path / "soota-compatibility.json").read_text())
+    assert manifest["patches"] == ["youtube-silent-watch-bootstrap"]
+
+
+def test_track_fallback_matches_player_and_watch_paths(tmp_path):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node required for the managed JavaScript runtime regression")
+    pick_anchor, watch_anchor = [old for old, _ in YOUTUBE_TRACK_FALLBACK_FILTERS]
+    source = (
+        """
+import assert from 'node:assert/strict';
+function makePicker(langPref) {
+"""
+        + pick_anchor
+        + """
+    return pickTrack;
+}
+function pickWatch(tracks, langPref) {
+    let track = null;
+    if (langPref) {
+        track = tracks.find(t => t.languageCode === langPref)
+            || tracks.find(t => t.languageCode.startsWith(langPref));
+    }
+"""
+        + watch_anchor
+        + """
+    return track;
+}
+const enOnly = [{ languageCode: 'en', kind: 'asr' }];
+const multi = [{ languageCode: 'ar', kind: 'asr' }, { languageCode: 'en', kind: 'asr' }];
+const zhMix = [{ languageCode: 'zh-TW', kind: 'asr' }, { languageCode: 'zh-Hans', kind: '' }];
+assert.equal(makePicker('zh')(enOnly)?.languageCode, EXPECT_FALLBACK ? 'en' : undefined);
+assert.equal(makePicker('zh')(multi)?.languageCode, EXPECT_FALLBACK ? 'en' : undefined);
+assert.equal(makePicker('zh')(zhMix)?.languageCode, EXPECT_FALLBACK ? 'zh-Hans' : 'zh-TW');
+assert.equal(pickWatch(multi, 'zh')?.languageCode, EXPECT_FALLBACK ? 'en' : 'ar');
+"""
+    )
+    path = tmp_path / RELATIVE
+    path.parent.mkdir(parents=True)
+    path.write_text(source)
+    script = tmp_path / "track_fallback.mjs"
+    for patched in (False, True):
+        if patched:
+            apply_managed_fixes(tmp_path)
+        script.write_text(path.read_text().replace("EXPECT_FALLBACK", str(patched).lower()))
+        result = subprocess.run([node, str(script)], capture_output=True, text=True, timeout=10)
+        assert result.returncode == 0, result.stderr
+    manifest = json.loads((tmp_path / "soota-compatibility.json").read_text())
+    assert manifest["patches"] == ["youtube-player-track-fallback"]
+    altered = tmp_path / "altered" / RELATIVE
+    altered.parent.mkdir(parents=True)
+    altered.write_text(pick_anchor)
+    apply_managed_fixes(tmp_path / "altered")
+    assert altered.read_text() == pick_anchor
+    assert not (tmp_path / "altered" / "soota-compatibility.json").exists()
+
+
+def test_daemon_duplicate_context_isolates_open_peer_sockets(tmp_path):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node required for the managed JavaScript runtime regression")
+    daemon_rel = "node_modules/@jackwener/opencli/dist/src/daemon.js"
+    source = (
+        """
+import assert from 'node:assert/strict';
+const DEFAULT_CONTEXT_ID = 'default';
+const WebSocket = { OPEN: 1, CLOSED: 3 };
+const extensionProfiles = new Map();
+const pending = new Map();
+let commandResultUnknownCount = 0;
+const log = { warn: () => {} };
+class DaemonCommandFailure extends Error {}
+const buildExtensionDisconnectFailure = () => ({
+    message: 'dc', errorCode: 'dc', errorHint: '', status: 503, countAsCommandResultUnknown: false,
+});
+const settlePending = () => {};
+"""
+        + DAEMON_DUPLICATE_CONTEXT_ANCHOR
+        + """
+const ws1 = { readyState: 1, closed: false, close() { this.closed = true; this.readyState = 3; } };
+const ws2 = { readyState: 1, closed: false, close() { this.closed = true; this.readyState = 3; } };
+const c1 = registerExtensionConnection(ws1, '997v7yqw');
+const c2 = registerExtensionConnection(ws2, '997v7yqw');
+if (EXPECT_ISOLATED) {
+    assert.equal(c1.contextId, '997v7yqw');
+    assert.equal(c2.contextId, '997v7yqw-dup2');
+    assert.equal(ws1.closed, false);
+    assert.equal(ws2.closed, false);
+    unregisterExtensionConnection(ws1);
+    assert.equal(extensionProfiles.get('997v7yqw')?.ws, ws2);
+    assert.equal(extensionProfiles.has('997v7yqw-dup2'), false);
+} else {
+    assert.equal(ws1.closed, true);
+}
+"""
+    )
+    path = tmp_path / daemon_rel
+    path.parent.mkdir(parents=True)
+    path.write_text(source)
+    script = tmp_path / "daemon_dup.mjs"
+    for patched in (False, True):
+        if patched:
+            apply_managed_fixes(tmp_path)
+        script.write_text(path.read_text().replace("EXPECT_ISOLATED", str(patched).lower()))
+        result = subprocess.run([node, str(script)], capture_output=True, text=True, timeout=10)
+        assert result.returncode == 0, result.stderr
+    assert DAEMON_DUPLICATE_CONTEXT in path.read_text()
+    manifest = json.loads((tmp_path / "soota-compatibility.json").read_text())
+    assert manifest["patches"] == ["daemon-duplicate-context-isolation"]

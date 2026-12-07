@@ -1,3 +1,9 @@
+"""[INPUT]: 命令结果与安全错误。
+[OUTPUT]: 文本或单文档 JSON，包含脱敏节点状态。
+[POS]: CLI 统一输出边界，继续使用共享凭据脱敏。
+[PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+"""
+
 from __future__ import annotations
 
 import json
@@ -22,6 +28,8 @@ def emit(result: CommandResult, json_output: bool) -> None:
         for warning in payload["warnings"]:
             typer.echo(f"warning: {warning}", err=True)
         data = payload["data"]
+        if "proxy" in data:
+            typer.echo(json.dumps(data["proxy"], ensure_ascii=False, indent=2))
         for key in ("policy", "feature", "plan"):
             if key in data:
                 typer.echo(json.dumps(data[key], ensure_ascii=False, indent=2, default=str))

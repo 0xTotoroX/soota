@@ -52,7 +52,7 @@ def test_console_entry_help_is_utf8_under_ascii_locale():
         timeout=15,
     )
     assert result.returncode == 0, result.stderr.decode("utf-8", "replace")
-    assert "采集正文" in result.stdout.decode("utf-8")
+    assert "采集来源文件" in result.stdout.decode("utf-8")
 
 
 @pytest.mark.parametrize("local", [True, False])

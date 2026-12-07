@@ -22,6 +22,7 @@ from soota.artifacts.bundle import (
     artifact_path,
     file_sha256,
     load_bundle,
+    resolve_raw_root,
     safe_path,
     save_bundle,
     verify_artifacts,
@@ -32,8 +33,16 @@ from soota.artifacts.models import Bundle, BundleV3
 from soota.config import SootaSettings
 from soota.errors import AuthBudgetError, InputError, SootaError, SourceError, StorageError
 from soota.media import MediaAsset, MediaService
-from soota.models import CommandResult, MediaItem, ProcessingManifest, TranscriptMode, TranscriptSource
+from soota.models import (
+    CommandResult,
+    MediaItem,
+    ProcessingManifest,
+    TranscriptMode,
+    TranscriptSource,
+    TranscriptStatus,
+)
 from soota.providers.quotes import online_prices
+from soota.routing import BROWSER_CAPTION_PLATFORMS
 from soota.secrets import redact_any
 from soota.storage.atomic import atomic_write
 from soota.storage.jobs import JobStore, bind_job
@@ -56,15 +65,19 @@ from soota.tasks.state import (
 )
 
 
+def _is_lorelab_content_root(base: Path) -> bool:
+    return base.name == "content" and base.parent.name == ".lorelab" and (base.parent / "workspace.json").is_file()
+
+
 def _folder(spec: TaskSpec, seed: InputSpec, *, raw: bool = False) -> Path:
     if seed.kind == "bundle":
         return Path(seed.value)
     source = source_for(seed)
     platform = re.sub(r"[^A-Za-z0-9._-]", "_", source.platform)
-    ident = re.sub(r"[^A-Za-z0-9_-]", "_", source.id)
-    if spec.control_dir is None:
-        return spec.output / platform / ident
-    return safe_path(spec.output if raw else spec.control_dir, f"{platform}/{ident}")
+    ident = re.sub(r"[^A-Za-z0-9_-]", "_", source.storage_id)
+    base = (spec.output if raw else spec.control_dir) if spec.control_dir is not None else spec.output
+    prefix = "source-files/" if "source" in spec.wants and not raw and not _is_lorelab_content_root(base) else ""
+    return safe_path(base, f"{prefix}{platform}/{ident}")
 
 
 def _error(exc: SootaError | OSError) -> dict[str, Any]:
@@ -135,7 +148,10 @@ def _cache_matches(artifact: Any, spec: TaskSpec, row: TaskItem) -> bool:
             or artifact.attributes.get("text_signature") == spec.text_signature
         )
     attrs = artifact.attributes
-    if artifact.kind in {"body", "transcript", "context"} and attrs.get("text_signature") != spec.text_signature:
+    if (
+        artifact.kind in {"source", "body", "transcript", "context"}
+        and attrs.get("text_signature") != spec.text_signature
+    ):
         return False
     return attrs.get("input_fingerprint") == row.input_fingerprint and (
         not spec.execution_context or attrs.get("acquisition_context") == spec.execution_context
@@ -165,6 +181,14 @@ def _source_current(folder: Path, bundle: Bundle, spec: TaskSpec, row: TaskItem)
 
 
 def _satisfied(folder: Path, bundle: Bundle, goal: str, spec: TaskSpec, row: TaskItem) -> bool:
+    if goal == "source" and row.identity.startswith("local:bundle:"):
+        return any(_valid(folder, bundle, kind) for kind in ("source", "body", "transcript"))
+    if goal == "source":
+        active = bundle.metadata.get("source_file")
+        return any(
+            (active is None or a.path == active) and _cache_matches(a, spec, row)
+            for a in _valid(folder, bundle, "source")
+        )
     if goal in {"context", "markdown"}:
         return _source_current(folder, bundle, spec, row)
     if goal == "transcript":
@@ -219,15 +243,38 @@ def _run_item_locked(
     from soota.tasks.dependencies import acquisition_goals
 
     row.bundle, row.errors = str(folder), []
+    source = source_for(seed)
+    if source.bilibili_part is not None and set(spec.wants) - {"source", "transcript", "context", "markdown"}:
+        raise InputError("B 站指定分 P 当前支持已有字幕及其阅读格式。")
     work = task_folder(settings, job.id) / row.item_id
     work.mkdir(parents=True, exist_ok=True)
-    item = safe_item(MediaItem(source=source_for(seed)))
-    raw_root = _folder(spec, seed, raw=True) if spec.control_dir is not None and seed.kind != "bundle" else None
+    item = safe_item(MediaItem(source=source))
+    raw_root = (
+        resolve_raw_root(_folder(spec, seed, raw=True).resolve())
+        if spec.control_dir is not None and seed.kind != "bundle"
+        else None
+    )
     bundle = (
         load_bundle(folder) if (folder / "manifest.json").is_file() else write_bundle(folder, item, raw_root=raw_root)
     )
     if raw_root is not None and (not isinstance(bundle, BundleV3) or bundle.raw_root != raw_root.resolve()):
         raise InputError("已有包的存储根与冻结请求不一致，未移动或改写原件。")
+    if source.platform == "baidu_netdisk" and bundle.transcript.status == TranscriptStatus.READY:
+        from soota.providers.baidu import BaiduProvider
+
+        # 同一个浏览器内也可能切换网盘账号；复用内容前重新核实文件。
+        live = BaiduProvider(settings).inspect(source)
+        previous = bundle.metadata.get("provenance", {}).get("file_identity")
+        if previous is None or previous != live.provenance.get("file_identity"):
+            raise SourceError(
+                "百度网盘账号或文件与已有内容包不同，未复用旧字幕。",
+                hint="确认账号后使用新的输出位置；不会覆盖另一账号的原文。",
+            )
+    if source.platform in BROWSER_CAPTION_PLATFORMS and bundle.transcript.status == TranscriptStatus.READY:
+        from soota.providers.streaming import StreamingProvider
+
+        # 复用旧包前重新检查当前浏览器的完整视频访问状态。
+        StreamingProvider(settings).inspect(source)
     issues = verify_artifacts(folder, bundle)
     if issues:
         row.warnings = list(dict.fromkeys([*row.warnings, *issues]))
@@ -278,6 +325,45 @@ def _run_item_locked(
                         )
                     )
     media_goals, text_goals = acquisition_goals(spec, seed, operation.files if operation else None)
+    if "source" in spec.wants and not _satisfied(folder, bundle, "source", spec, row):
+
+        def fetch_source() -> None:
+            from soota.tasks.sources import collect_source
+
+            nonlocal bundle
+            if seed.kind == "operation" and operation is None:
+                raise SourceError("原生操作尚未成功，未登记来源文件。")
+            acquired = collect_source(settings, spec, seed, operation=operation)
+            if len(acquired.content) > spec.max_bytes:
+                raise SourceError("来源文件超过大小上限。")
+            item = safe_item(acquired.item)
+            if seed.kind != "bundle" and bundle.source.cache_identity != item.source.cache_identity:
+                raise InputError("来源文件与请求身份不一致。")
+            bundle.metadata_from_item(item)
+            bundle.metadata["provenance"] = item.provenance
+            bundle.metadata["source_file"] = acquired.filename
+            bundle.processing.provider = str(item.provenance.get("provider", spec.provider))
+            write_artifact(
+                folder,
+                bundle,
+                path=acquired.filename,
+                kind="source",
+                format=acquired.format,
+                content=acquired.content,
+                provider=bundle.processing.provider,
+                force=spec.force,
+                attributes={
+                    **acquired.attributes,
+                    "source_format": acquired.format,
+                    "acquisition_context": spec.execution_context,
+                    "input_fingerprint": row.input_fingerprint,
+                    "text_signature": spec.text_signature,
+                },
+            )
+            row.steps["source"].provider = bundle.processing.provider
+
+        _step(settings, job, row, "source", fetch_source)
+        bundle = load_bundle(folder)
     previous_media = {goal for goal in media_goals if _satisfied(folder, bundle, goal, spec, row)}
     if media_goals - previous_media:
 
@@ -315,7 +401,7 @@ def _run_item_locked(
 
         _step(settings, job, row, "media", fetch_media)
     bundle = load_bundle(folder)
-    if text_goals and (
+    if text_goals - {"source"} and (
         not _source_current(folder, bundle, spec, row)
         or "transcript" in spec.wants
         and not _has_transcript(bundle, spec)
@@ -471,8 +557,9 @@ def _run_item_locked(
 
         _step(settings, job, row, "images", save_images)
     bundle = load_bundle(folder)
-    bundle.metadata["task"] = {"task_id": job.id, "item_id": row.item_id}
-    save_bundle(folder, bundle)
+    if not (seed.kind == "bundle" and spec.wants == {"source"}):
+        bundle.metadata["task"] = {"task_id": job.id, "item_id": row.item_id}
+        save_bundle(folder, bundle)
     bundle = load_bundle(folder)
     missing = [goal for goal in spec.required if not _satisfied(folder, bundle, goal, spec, row)]
     if row.steps.get("media", StepState()).status in {"failed", "blocked"}:
@@ -482,6 +569,11 @@ def _run_item_locked(
             "missing_outputs": sorted(missing),
             "artifacts": [a.model_dump(mode="json") for a in bundle.artifacts],
             "context": str(folder / "context.md") if (folder / "context.md").is_file() else None,
+            "source_files": [
+                str(artifact_path(folder, bundle, a.path))
+                for a in bundle.artifacts
+                if a.kind == "source" and a.path == bundle.metadata.get("source_file", a.path)
+            ],
             "manifest": str(folder / "manifest.json"),
             "output": str(folder),
             **({"raw": str(bundle.raw_root)} if isinstance(bundle, BundleV3) else {}),
@@ -571,6 +663,14 @@ def execute(
             if not job.expanded:
                 set_inputs(settings, job, expand_inputs(settings, spec, job))
             inputs = resolved_inputs(settings, job)
+            for row in job.items:
+                if not row.identity.startswith("bilibili:video:"):
+                    continue
+                seed = inputs[row.input_index]
+                source = source_for(seed)
+                if source.bilibili_part is not None and row.identity == f"bilibili:video:{source.id}":
+                    # 旧任务只采集默认 P1，即使输入链接含 p；继续沿用已冻结的来源。
+                    inputs[row.input_index] = seed.model_copy(update={"value": source.canonical_url.split("?", 1)[0]})
             from soota.tasks.dependencies import task_stages
 
             for index, stage in enumerate(task_stages(spec)):

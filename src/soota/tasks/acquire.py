@@ -48,6 +48,7 @@ from soota.providers.tikhub.client import TikHubProvider
 from soota.providers.tikhub.normalize import pick_audio_url
 from soota.providers.tikhub.registry import load_registry
 from soota.providers.treg.provider import TregProvider
+from soota.routing import VIDEO_PLATFORMS
 from soota.secrets import redact_any
 from soota.storage.cache import CacheStore
 from soota.tasks.inputs import source_for, subtitle_format
@@ -282,7 +283,7 @@ def _collect_text(
         )
     if operation is not None:
         native = convert_content(operation, seed.value or operation.operation)
-    elif source.platform in {"youtube", "bilibili"} and source.kind in {"video", "shortlink"}:
+    elif source.platform in VIDEO_PLATFORMS and source.kind in {"video", "shortlink"}:
         from soota.pipeline import ingest
 
         audio_asset = None

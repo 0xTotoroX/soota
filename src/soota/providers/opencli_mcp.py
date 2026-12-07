@@ -31,6 +31,8 @@ READ_COMMANDS = {
 
 
 def capabilities_for(source: SourceRef) -> CapabilitySet:
+    if source.bilibili_part is not None:
+        return CapabilitySet()
     if source.platform == "bilibili" and source.kind == "video" and source.id.startswith("BV"):
         return CapabilitySet(inspect=True, captions=True)
     if source.platform == "twitter" and source.kind == "user":

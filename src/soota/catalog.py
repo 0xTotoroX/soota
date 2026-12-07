@@ -32,6 +32,7 @@ from soota.providers.tikhub.catalog import YOUTUBE_CHANNEL_ID, catalog_endpoint,
 from soota.providers.tikhub.client import TikHubProvider, load_price_snapshot
 from soota.providers.treg.provider import TregProvider
 from soota.providers.wechat import WechatAlbumProvider
+from soota.providers.ytdlp import YtDlpProvider
 from soota.render.catalog import write_catalog
 from soota.routing import recognize
 from soota.secrets import redact_any
@@ -100,6 +101,27 @@ def estimate_catalog(
                 "mode": "catalog",
                 "source": source.model_dump(),
                 "provider": "http",
+                "max_items": max_items,
+                "max_pages": max_pages,
+                "max_cost": max_cost,
+                "request_limit": max_pages,
+                "estimated_cost_usd": 0,
+                "incremental": incremental,
+                "completeness": "paginated",
+                "resumable": True,
+            },
+        )
+    if selected == "yt-dlp":
+        return CommandResult(
+            ok=True,
+            status="success",
+            code="ok",
+            exit_code=0,
+            message="yt-dlp 目录预估完成；未联网、未创建任务。",
+            data={
+                "mode": "catalog",
+                "source": source.model_dump(),
+                "provider": "yt-dlp",
                 "max_items": max_items,
                 "max_pages": max_pages,
                 "max_cost": max_cost,
@@ -311,7 +333,7 @@ def _known_ids(job: CatalogJob, store: JobStore) -> list[str]:
 
 def _provider(
     settings: SootaSettings, job: CatalogJob, store: JobStore, requester: Callable[..., Any] | None
-) -> TikHubProvider | OpenCLIProvider | OpenCLIMCPProvider | WechatAlbumProvider:
+) -> TikHubProvider | OpenCLIProvider | OpenCLIMCPProvider | WechatAlbumProvider | YtDlpProvider:
     selected_provider(settings, job.provider)
     if job.provider == "http":
         return WechatAlbumProvider()
@@ -320,6 +342,8 @@ def _provider(
         return OpenCLIProvider(bound)
     if job.provider == "opencli-mcp":
         return OpenCLIMCPProvider(settings)
+    if job.provider == "yt-dlp":
+        return YtDlpProvider(settings)
 
     def reserve(record: RequestRecord) -> None:
         if not record.billed or record.cache_hit:
@@ -388,7 +412,7 @@ def _execute(
         try:
             _collect(job, store, provider)
         finally:
-            if isinstance(provider, (OpenCLIProvider, OpenCLIMCPProvider, WechatAlbumProvider)):
+            if isinstance(provider, (OpenCLIProvider, OpenCLIMCPProvider, WechatAlbumProvider, YtDlpProvider)):
                 job.requests.extend(provider.records)
     except KeyboardInterrupt:
         job.status, job.stop_reason = "paused", "interrupted"
@@ -433,7 +457,7 @@ def _execute(
 def _collect(
     job: CatalogJob,
     store: JobStore,
-    provider: TikHubProvider | OpenCLIProvider | OpenCLIMCPProvider | WechatAlbumProvider,
+    provider: TikHubProvider | OpenCLIProvider | OpenCLIMCPProvider | WechatAlbumProvider | YtDlpProvider,
 ) -> None:
     known = set(job.known_ids)
     collected = {item.source.cache_identity for item in job.items}

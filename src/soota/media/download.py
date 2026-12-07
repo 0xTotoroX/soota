@@ -1,6 +1,6 @@
 """[INPUT]: HTTP 地址、请求头、时间和字节上限。
 [OUTPUT]: 受控流式响应及媒体下载。
-[POS]: 共享网络边界；微信可匿名读取错误状态正文，不改变媒体默认校验。
+[POS]: 共享网络边界；微信匿名读取错误正文，yt-dlp 使用独立出口和节流策略。
 [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 """
 
@@ -22,6 +22,9 @@ from soota.config import SootaSettings
 from soota.errors import AuthBudgetError, InputError, SourceError
 from soota.media.models import MediaKind, positive_number
 from soota.media.probe import binary, command
+from soota.providers.process import ProcessResult
+from soota.proxy import Route, execute
+from soota.routing import recognize
 
 
 def checked_url(url: str) -> str:
@@ -244,22 +247,39 @@ def download_page(
         argv += ["--extract-audio", "--audio-format", "m4a"]
     else:
         argv += ["--merge-output-format", "mkv"]
-    if descriptor is None:
-        if settings.local.cookies_browser:
-            argv += ["--cookies-from-browser", settings.local.cookies_browser]
-        argv += ["--", url]
-        result = command(argv, timeout=timeout, limit_file_bytes=max_bytes)
-    else:
+    private_args: list[str] = []
+    if descriptor is not None:
         # Only the verified manifest URL is supplied, never an original webpage
         # or a cached info-json whose download error could trigger re-extraction.
         private_args = ["--force-generic-extractor"]
         for name, value in checked_headers(descriptor.get("http_headers", {})).items():
             private_args += ["--add-headers", f"{name}:{value}"]
         private_args += [checked_url(descriptor["url"])]
-        argv += ["--config-locations", "-"]
-        result = command(
-            argv, timeout=timeout, input_bytes=(shlex.join(private_args) + "\n").encode(), limit_file_bytes=max_bytes
+    elif settings.local.cookies_browser:
+        argv += ["--cookies-from-browser", settings.local.cookies_browser]
+    try:
+        platform = recognize(url).platform
+    except (InputError, SourceError):
+        platform = "other"
+
+    def invoke(route: Route) -> ProcessResult:
+        private = route.private_config()
+        if private_args:
+            private += (shlex.join(private_args) + "\n").encode()
+        options = ["--sleep-requests", "0.75", "--sleep-subtitles", "5"]
+        if private:
+            options += ["--config-locations", "-"]
+        return command(
+            argv + options + ([] if descriptor is not None else ["--", url]),
+            timeout=timeout,
+            input_bytes=private or None,
+            limit_file_bytes=max_bytes,
+            ytdlp_platform=platform,
+            independent_proxy=bool(route.source_id),
         )
+
+    # 已绑定的签名清单可能绑定原出口，失败时不在别的 IP 重放它。
+    result = execute(settings, platform, invoke, allow_failover=descriptor is None)
     try:
         lines = result.stdout.strip().splitlines()
         if len(lines) != 2:

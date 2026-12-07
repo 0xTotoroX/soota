@@ -15,7 +15,20 @@ from soota.billing import provider_enabled
 from soota.config import RoutingConfig, SootaSettings
 from soota.tasks.models import TaskRouting, TaskSpec
 
-PROVIDERS = ("opencli-mcp", "opencli", "yt-dlp", "tikhub", "monid", "treg", "weir", "downie", "http", "local")
+PROVIDERS = (
+    "opencli-mcp",
+    "opencli",
+    "yt-dlp",
+    "baidu",
+    "streaming",
+    "tikhub",
+    "monid",
+    "treg",
+    "weir",
+    "downie",
+    "http",
+    "local",
+)
 
 
 def routing_snapshot(settings: SootaSettings) -> TaskRouting:

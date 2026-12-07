@@ -2,6 +2,8 @@
 
 Read this for combinations, batches, local inputs, existing bundles, explicit native reads, or acquisition recovery. The maintained user-facing contract is `docs/tasks.md` in the Soota checkout.
 
+MGTV videos (`yt-dlp`) and Baidu Netdisk personal playback URLs (`baidu`) use the shared transcript/context pipeline and timed exports. Tencent Video, Youku and domestic iQIYI use `streaming`, confirming native tab mute before navigation. These platforms only read existing independent captions; even `auto` does not acquire audio or start ASR. Select the logged-in OpenCLI/Ego browser for Baidu and preserve account/file identity checks; see [platform captions](../../../docs/platform-captions.md).
+
 ## Translate the request into targets
 
 Conversational acquisition goals first use [goal planning and presets](planning.md): present alternatives, ask before reusing a matched preset, select/save after confirmation, then execute. Explicit `ingest` calls remain available; they do not automatically create named presets.
@@ -82,7 +84,7 @@ New tasks persist the random scope used for an unbound browser context, so repea
 
 ## Hand semantic or export requests to LoreLab
 
-New Soota tasks accept only `video/audio/transcript/context/markdown/images/data`. Use LoreLab content and its Skill for `note/article/analysis/outline`, analysis submissions, rendering or an explicit `--destination` / `--vault` / `--subdir`. `--output` remains the acquisition bundle location by default; when `storage.control_dir` is explicitly set, it selects the raw root and the returned manifest/context live in the control package. Source collection and raw bundles work independently without LoreLab.
+New Soota collection defaults to `source`: retain one actually acquired file format and acquisition evidence, without body extraction or a fixed SRT/JSON/MD set. LoreLab `content prepare-context/write-context` extracts and reviews the readable materials article. Media, caption exports, images and data remain explicit targets; old `context/markdown` tasks are compatibility paths. Use LoreLab content and its Skill for `note/article/analysis/outline`, analysis submissions, rendering or an explicit `--destination` / `--vault` / `--subdir`. `--output` remains the acquisition bundle location by default; when `storage.control_dir` is explicitly set, it selects the raw root and the returned manifest/context live in the control package. Source collection and raw bundles work independently without LoreLab.
 
 Locate the LoreLab Skill with `lorelab skills list`; its `references/content.md` owns writing, schema guidance, classification review and export. New commands are `lorelab content ingest`, `lorelab content resume JOB --analysis FILE`, `lorelab content render --bundle PATH --analysis FILE`, and `lorelab content export --bundle PATH --destination PATH` (or `--vault PATH --subdir DIR`). Knowledge/study jobs retain their own submission interfaces and frozen state.
 

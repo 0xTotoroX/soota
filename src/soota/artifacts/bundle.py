@@ -67,6 +67,22 @@ def file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def resolve_raw_root(raw_root: Path) -> Path:
+    """读取本机工作区经显式归档的旧原件根，不改写冻结清单。"""
+    original = raw_root.expanduser().absolute()
+    if original.exists() or original.resolve() != original or original.parent.parent.name != "资料":
+        return original
+    internal = original.parent.parent.parent / ".lorelab"
+    if not (internal / "workspace.json").is_file():
+        return original
+    archive = internal / "archives" / "legacy-platforms" / original.parent.name / original.name
+    marker = archive / ".legacy-raw-root"
+    if archive.resolve() == archive and marker.is_file() and not marker.is_symlink():
+        if marker.read_text(encoding="utf-8").rstrip("\n") == str(original):
+            return archive
+    return original
+
+
 def _check_roots(folder: Path, bundle: Bundle) -> None:
     if isinstance(bundle, BundleV3):
         raw, control = bundle.raw_root, folder.resolve()
@@ -108,6 +124,8 @@ def load_bundle(path: Path) -> Bundle:
             if payload.get("schema_version") == 3
             else BundleV2.model_validate({**payload, "schema_version": 2})
         )
+        if isinstance(bundle, BundleV3):
+            bundle.raw_root = resolve_raw_root(bundle.raw_root)
         _check_roots(folder, bundle)
         if legacy:
             for name in bundle.files.values():
@@ -137,6 +155,12 @@ def save_bundle(folder: Path, bundle: Bundle) -> None:
     _check_roots(folder, bundle)
     safe_path(folder, "manifest.json")
     bundle.files["manifest.json"] = "manifest.json"
+    if isinstance(bundle, BundleV3) and bundle.raw_root.parent.parent.name == "legacy-platforms":
+        marker = bundle.raw_root / ".legacy-raw-root"
+        if marker.is_file() and not marker.is_symlink():
+            original = Path(marker.read_text(encoding="utf-8").rstrip("\n"))
+            if original.is_absolute() and resolve_raw_root(original) == bundle.raw_root:
+                bundle = bundle.model_copy(update={"raw_root": original})
     atomic_write(folder / "manifest.json", bundle.model_dump_json(indent=2) + "\n")
 
 
@@ -277,7 +301,7 @@ def write_bundle(
 ) -> Bundle:
     previous = load_bundle(folder) if (folder / "manifest.json").is_file() else None
     if previous and raw_root is not None:
-        if not isinstance(previous, BundleV3) or previous.raw_root != raw_root.expanduser().resolve():
+        if not isinstance(previous, BundleV3) or previous.raw_root != resolve_raw_root(raw_root.expanduser().resolve()):
             raise InputError("已有内容包的存储契约或原件根不同，未迁移或覆盖。")
     if previous and previous.source.cache_identity != item.source.cache_identity:
         raise InputError("已有内容包属于不同来源，未覆盖文件。")

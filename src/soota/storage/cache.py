@@ -17,7 +17,7 @@ class CacheStore:
 
     def path_for(self, source: SourceRef, artifact: str) -> Path:
         digest = hashlib.sha256(f"{source.cache_identity}:{artifact}".encode()).hexdigest()[:16]
-        folder = self.root / source.platform / source.id
+        folder = self.root / source.platform / source.storage_id
         folder.mkdir(parents=True, exist_ok=True)
         return folder / f"{artifact}.{digest}.json"
 
@@ -40,6 +40,6 @@ class CacheStore:
         return self.path_for(source, artifact).is_file()
 
     def audio_path(self, source: SourceRef) -> Path:
-        folder = self.root / source.platform / source.id / "audio"
+        folder = self.root / source.platform / source.storage_id / "audio"
         folder.mkdir(parents=True, exist_ok=True)
         return folder / "audio.m4a"

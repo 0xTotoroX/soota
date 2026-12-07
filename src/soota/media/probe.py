@@ -1,3 +1,9 @@
+"""[INPUT]: 受控工具命令、本地媒体和校验限制。
+[OUTPUT]: 有界命令结果、媒体探测与验证；yt-dlp 失败交给出口层分类。
+[POS]: 媒体工具执行和校验边界，不决定代理节点或放宽文件上限。
+[PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+"""
+
 from __future__ import annotations
 
 import hashlib
@@ -18,7 +24,13 @@ IMAGE_DEMUXERS = {"image2", "image2pipe", "png_pipe", "jpeg_pipe", "jpegls_pipe"
 
 
 def command(
-    argv: list[str], *, timeout: float, input_bytes: bytes | None = None, limit_file_bytes: int | None = None
+    argv: list[str],
+    *,
+    timeout: float,
+    input_bytes: bytes | None = None,
+    limit_file_bytes: int | None = None,
+    ytdlp_platform: str | None = None,
+    independent_proxy: bool = False,
 ) -> ProcessResult:
     """Do not expose argv, stderr, or raw exception messages: they may contain signed URLs."""
     if limit_file_bytes is not None:
@@ -42,6 +54,10 @@ def command(
     except Exception:
         raise SourceError("媒体工具执行失败或超时。", details={"stage": "media_process"}) from None
     if result.returncode:
+        if ytdlp_platform is not None:
+            from soota.proxy import check_result
+
+            check_result(result.returncode, result.stderr, ytdlp_platform, independent=independent_proxy)
         raise SourceError("媒体工具未成功完成。", details={"exit_code": result.returncode})
     return result
 

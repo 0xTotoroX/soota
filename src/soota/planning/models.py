@@ -22,7 +22,19 @@ class Record(BaseModel):
 
 class Preferences(Record):
     provider: Literal[
-        "auto", "opencli-mcp", "opencli", "yt-dlp", "tikhub", "monid", "treg", "weir", "downie", "http", "local"
+        "auto",
+        "opencli-mcp",
+        "opencli",
+        "yt-dlp",
+        "baidu",
+        "streaming",
+        "tikhub",
+        "monid",
+        "treg",
+        "weir",
+        "downie",
+        "http",
+        "local",
     ] = "auto"
     fallback: Literal["tikhub"] | None = None
     audio_provider: Literal["auto", "yt-dlp", "downie", "tikhub", "monid", "treg"] | None = None

@@ -3,6 +3,7 @@ import json
 import httpx
 from typer.testing import CliRunner
 
+from soota import __version__
 from soota.cli import app
 from soota.updates import check_updates
 
@@ -41,7 +42,7 @@ def test_updates_check_separates_package_versions_from_repository_history(settin
     with httpx.Client(transport=httpx.MockTransport(_transport)) as client:
         result = check_updates(settings, client=client)
     rows = {row["provider"]: row for row in result.data["provider_updates"]}
-    assert result.ok and result.data["soota_version"] == "0.1.0"
+    assert result.ok and result.data["soota_version"] == __version__
     assert rows["opencli-mcp"]["package_update_available"] is True
     assert rows["opencli"]["package_update_available"] is False
     assert rows["opencli"]["branch_relation_to_installed_tag"] == "ahead"

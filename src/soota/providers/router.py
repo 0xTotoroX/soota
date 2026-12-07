@@ -17,6 +17,8 @@ from soota.billing import PaymentGate, provider_enabled, selected_provider
 from soota.config import SootaSettings
 from soota.errors import AuthBudgetError, InputError, SourceError
 from soota.models import MediaItem, RequestRecord, SourceRef
+from soota.providers.baidu import BaiduProvider
+from soota.providers.baidu import capabilities_for as baidu_capabilities
 from soota.providers.monid.provider import MonidProvider
 from soota.providers.opencli import OpenCLIProvider
 from soota.providers.opencli import capabilities_for as opencli_capabilities
@@ -24,6 +26,8 @@ from soota.providers.opencli_mcp import OpenCLIMCPProvider
 from soota.providers.opencli_mcp import capabilities_for as mcp_capabilities
 from soota.providers.opencli_runtime import RuntimeUnavailable
 from soota.providers.priority import ordered_names
+from soota.providers.streaming import StreamingProvider
+from soota.providers.streaming import capabilities_for as streaming_capabilities
 from soota.providers.tikhub.capability import capabilities_for as tikhub_capabilities
 from soota.providers.tikhub.client import TikHubProvider
 from soota.providers.treg.provider import TregProvider
@@ -31,7 +35,9 @@ from soota.providers.ytdlp import YtDlpProvider
 from soota.providers.ytdlp import capabilities_for as ytdlp_capabilities
 from soota.storage.cache import CacheStore
 
-ProviderName = Literal["auto", "opencli-mcp", "opencli", "yt-dlp", "tikhub", "monid", "treg", "http"]
+ProviderName = Literal[
+    "auto", "opencli-mcp", "opencli", "yt-dlp", "baidu", "streaming", "tikhub", "monid", "treg", "http"
+]
 
 
 def validate_policy(provider: str, fallback: str | None, max_cost: float | None) -> None:
@@ -40,6 +46,8 @@ def validate_policy(provider: str, fallback: str | None, max_cost: float | None)
         "opencli-mcp",
         "opencli",
         "yt-dlp",
+        "baidu",
+        "streaming",
         "tikhub",
         "monid",
         "treg",
@@ -49,7 +57,8 @@ def validate_policy(provider: str, fallback: str | None, max_cost: float | None)
         "tikhub",
     }:
         raise InputError(
-            "--provider 支持 auto/opencli-mcp/opencli/yt-dlp/tikhub/monid/treg/http；--fallback 只支持 tikhub。"
+            "--provider 支持 auto/opencli-mcp/opencli/yt-dlp/baidu/streaming/tikhub/monid/treg/http；"
+            "--fallback 只支持 tikhub。"
         )
     if fallback and provider == "tikhub":
         raise InputError("TikHub 已是指定来源，无需再指定同名 fallback。")
@@ -74,11 +83,21 @@ def catalog_provider(
     if provider == "http":
         raise SourceError("HTTP 目录只支持微信公开合集。")
     if settings is not None and provider == "auto":
+        catalog_rule = settings.routing.priorities.get(f"{source.platform}:catalog")
+        rule_order = (
+            catalog_rule.order
+            if hasattr(catalog_rule, "order")
+            else catalog_rule.get("order", [])
+            if isinstance(catalog_rule, dict)
+            else []
+        )
+        allow_ytdlp = "yt-dlp" in rule_order
         names = [
             n
             for n, cap in (
                 ("opencli-mcp", mcp_available and mcp_capabilities(source).catalog),
                 ("opencli", opencli_capabilities(source).catalog),
+                ("yt-dlp", allow_ytdlp and ytdlp_capabilities(source).catalog),
                 ("tikhub", tikhub_capabilities(source).catalog),
                 ("monid", tikhub_capabilities(source).catalog and source.platform != "wechat_mp"),
                 ("treg", tikhub_capabilities(source).catalog and source.platform != "wechat_mp"),
@@ -100,6 +119,8 @@ def catalog_provider(
             raise SourceError(f"{provider} 尚未接入此目录契约。")
         return "treg" if provider == "treg" else "monid"
     if provider in {"yt-dlp", "soota"}:
+        if ytdlp_capabilities(source).catalog:
+            return "yt-dlp"
         raise SourceError("yt-dlp Provider 尚未接入目录能力。")
     if (provider == "opencli-mcp" or provider == "auto" and mcp_available) and mcp_capabilities(source).catalog:
         return "opencli-mcp"
@@ -107,6 +128,8 @@ def catalog_provider(
         raise SourceError("opencli-mcp 尚未接入该目录能力。")
     if provider != "tikhub" and opencli_capabilities(source).catalog:
         return "opencli"
+    if provider == "yt-dlp" or (provider != "tikhub" and ytdlp_capabilities(source).catalog):
+        return "yt-dlp"
     if provider != "opencli" and tikhub_capabilities(source).catalog:
         return "tikhub"
     raise SourceError("指定来源不具备该目录能力。", hint="X 使用 OpenCLI 最近快照；YouTube/Bilibili 目录使用 TikHub。")
@@ -155,7 +178,8 @@ def inspect_item(
 ) -> tuple[MediaItem, list[RequestRecord], list[str]]:
     provider = selected_provider(settings, provider)
     validate_policy(provider, fallback, max_cost)
-    if provider == "auto" and fallback is None and max_cost != 0 and provider_enabled(settings, "tikhub"):
+    if (source.bilibili_part is None and provider == "auto" and fallback is None
+            and max_cost != 0 and provider_enabled(settings, "tikhub")):
         fallback = "tikhub"
     warnings: list[str] = []
     records: list[RequestRecord] = []
@@ -163,6 +187,8 @@ def inspect_item(
         "opencli-mcp": (mcp_capabilities(source).inspect, OpenCLIMCPProvider),
         "opencli": (opencli_capabilities(source).inspect, OpenCLIProvider),
         "yt-dlp": (ytdlp_capabilities(source).inspect, YtDlpProvider),
+        "baidu": (baidu_capabilities(source).inspect, BaiduProvider),
+        "streaming": (streaming_capabilities(source).inspect, StreamingProvider),
     }
     names = [n for n, (cap, _) in candidates.items() if cap]
     if tikhub_capabilities(source).inspect:

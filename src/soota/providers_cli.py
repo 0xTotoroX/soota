@@ -22,6 +22,7 @@ from soota.providers.priority import CAPABILITIES, NAMES, ordered_names, quote_r
 from soota.providers.quotes import quote_scope
 from soota.providers.tikhub.registry import PLATFORM_NAMES, load_registry
 from soota.providers.treg.client import load_key as treg_key
+from soota.routing import BROWSER_CAPTION_PLATFORMS
 from soota.storage.atomic import atomic_write
 
 app = typer.Typer(help="启用来源、配置 Monid/treg/Weir 凭据，按平台和能力查看或设置优先级。")
@@ -154,7 +155,7 @@ def keys(
 
 
 def source_for(platform: str, capability: str) -> SourceRef:
-    if platform not in PLATFORM_NAMES and platform != "*":
+    if platform not in {*PLATFORM_NAMES, *BROWSER_CAPTION_PLATFORMS, "mgtv", "baidu_netdisk", "*"}:
         raise InputError("未知平台；用 soota platforms 查看平台标识。")
     kind = ("channel" if platform == "youtube" else "user") if capability == "catalog" else "video"
     return SourceRef(
@@ -170,8 +171,9 @@ def source_for(platform: str, capability: str) -> SourceRef:
 def gift(
     name: str,
     key_name: Annotated[str, typer.Option("--key-name")],
-    credits: Annotated[int | None, typer.Option("--credits", min=0,
-        help="用户明确确认的赠送额度；0 撤销，不指定时只读。")] = None,
+    credits: Annotated[
+        int | None, typer.Option("--credits", min=0, help="用户明确确认的赠送额度；0 撤销，不指定时只读。")
+    ] = None,
     json_output: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
     def configure() -> CommandResult:
@@ -179,8 +181,9 @@ def gift(
 
         if name != "weir":
             raise InputError("赠送额度确认当前适用于 Weir。")
-        return result("赠送额度确认不增加月度可用余额、任务上限或付费授权。",
-                      confirm_gift(load_settings(), key_name, credits))
+        return result(
+            "赠送额度确认不增加月度可用余额、任务上限或付费授权。", confirm_gift(load_settings(), key_name, credits)
+        )
 
     run(json_output, configure)
 

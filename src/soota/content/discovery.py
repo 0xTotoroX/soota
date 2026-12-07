@@ -128,6 +128,26 @@ def discover_capabilities(settings: SootaSettings) -> dict[str, Any]:
     providers: list[dict[str, Any]] = []
     capabilities: list[dict[str, Any]] = []
     warnings: list[str] = []
+    for name, platform, description in (
+        ("yt-dlp", "mgtv", "芒果 TV 已有字幕；人工/AI 类型未知"),
+        ("baidu", "baidu_netdisk", "百度网盘个人播放页的已有字幕；不生成字幕"),
+        ("streaming", "tencent", "腾讯视频已有字幕；原生标签页先静音"),
+        ("streaming", "youku", "优酷已有独立字幕；原生标签页先静音"),
+        ("streaming", "iqiyi", "爱奇艺国内站已有独立字幕；原生标签页先静音"),
+    ):
+        enabled = provider_enabled(settings, name)
+        capabilities.append(
+            {
+                "id": f"{name}.{platform}.captions",
+                "provider": name,
+                "operation": f"{platform}.captions",
+                "description": description,
+                "state": "standard" if enabled else "blocked",
+                "access": "read",
+                "output_contract": "transcript",
+                "verification": None,
+            }
+        )
     runtime = OpenCLIRuntime(settings)
     if not provider_enabled(settings, "opencli"):
         providers.append(
@@ -310,6 +330,24 @@ def discover_capabilities(settings: SootaSettings) -> dict[str, Any]:
                 "free_only": True,
             }
         )
+    providers.append(
+        {
+            "provider": "baidu",
+            "enabled": provider_enabled(settings, "baidu"),
+            "state": "standard" if provider_enabled(settings, "baidu") else "blocked",
+            "browser_checked": False,
+            "verification": None,
+        }
+    )
+    providers.append(
+        {
+            "provider": "streaming",
+            "enabled": provider_enabled(settings, "streaming"),
+            "state": "standard" if provider_enabled(settings, "streaming") else "blocked",
+            "browser_checked": False,
+            "verification": None,
+        }
+    )
     return {
         "providers": providers,
         "capabilities": capabilities,

@@ -32,7 +32,18 @@ from soota.models import TranscriptMode
 # Old semantic/output fields are retained only for persisted request compatibility.
 # New source tasks are restricted by inputs.parse_outputs and workflow_compat.
 OutputKind = Literal[
-    "video", "audio", "transcript", "context", "markdown", "images", "data", "note", "article", "analysis", "outline"
+    "source",
+    "video",
+    "audio",
+    "transcript",
+    "context",
+    "markdown",
+    "images",
+    "data",
+    "note",
+    "article",
+    "analysis",
+    "outline",
 ]
 ItemStatus = Literal["pending", "running", "completed", "partial", "blocked", "waiting_analysis", "failed"]
 
@@ -66,7 +77,20 @@ class TaskRouting(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     allowed_providers: list[
-        Literal["opencli-mcp", "opencli", "yt-dlp", "tikhub", "monid", "treg", "weir", "downie", "http", "local"]
+        Literal[
+            "opencli-mcp",
+            "opencli",
+            "yt-dlp",
+            "baidu",
+            "streaming",
+            "tikhub",
+            "monid",
+            "treg",
+            "weir",
+            "downie",
+            "http",
+            "local",
+        ]
     ]
     priorities: dict[str, dict[str, PriorityRule]] = Field(default_factory=dict)
     treg_youtube_captions: Literal["crawl4ai", "scrapecreators"] = "crawl4ai"
@@ -149,6 +173,8 @@ class TaskSpec(BaseModel):
             "opencli",
             "opencli-mcp",
             "yt-dlp",
+            "baidu",
+            "streaming",
             "tikhub",
             "monid",
             "treg",

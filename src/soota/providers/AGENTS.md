@@ -6,6 +6,12 @@
 
 - `__init__.py`：Provider 包入口。
 - `base.py`：音频、字幕和通用 Provider 协议。
+- `baidu.py`：百度网盘已有字幕 Provider；账号/文件/语言隔离缓存、清单解析与有界正文读取，不创建字幕任务。
+- `baidu_browser.js`：在自有临时播放页核实文件并复用真实请求参数，只读字幕清单，不导出登录凭据。
+- `browser.py`：自有浏览器会话、官方字幕 URL 校验及有界 HTTP 传输，供字幕 Provider 复用。
+- `browser_muted.js`：先确认原生标签静音，再绑定并导航同一自有页；过滤播放接口回执并按原生 ID 清理。
+- `streaming.py`：腾讯、优酷与爱奇艺国内站既有字幕获取；视频身份/访问状态校验，不跨账号缓存签名接口。
+- `streaming_browser.js`：读取当前播放页、腾讯已解析清单及爱奇艺原生预载清单；必要播放须由已确认静音的传输承载。
 - `audio.py`：音频来源选择、费用估算、已有音频复用和延迟派发。
 - `downie.py`：显式选择的 Downie 下载与完成状态处理。
 - `downie_complete.sh`：Downie 完成回调。
@@ -30,7 +36,8 @@
 - `wechat.py`：匿名 HTTP 微信单篇和公开合集获取；标准桌面请求头、状态页错误、合集游标与目录元数据。
 - `weir_keys.py`：私有主用／命名备用凭据、启停、环境覆盖、持久轮询游标、脱敏清单与绑定当前 Key 的赠送额度确认。
 - `windows_process.py`：Windows 进程树与管道控制。
-- `ytdlp.py`：yt-dlp 元数据、字幕和媒体获取；保留公开作者身份、描述和发布日期供账号证据与样本比较使用。
+- `ytdlp.py`：YouTube/Bilibili 元数据、字幕和媒体获取，另支持芒果已有字幕并保留未知轨道类型；保留公开作者身份、描述和发布日期供账号证据与样本比较使用。
+- `ytdlp.py` 网络调用复用 `soota.proxy` 节点、节流和冷却，每次尝试分别记录，代理凭据经 stdin 传入。
 - `monid/`：Monid 获取和费用策略，见其局部地图。
 - `treg/`：固定读取映射、报价与回执、字幕获取，见其局部地图。
 - `tikhub/`：TikHub 注册表、原生接口与平台适配；catalog 的微信全号绑定使用注册的 POST body 和 offset/is_end，沿用原费用门禁。

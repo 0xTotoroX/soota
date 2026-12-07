@@ -145,8 +145,9 @@ def test_language_selection_respects_requested_language_then_official_track():
 
 
 def test_unsupported_catalog_and_audio_are_not_silently_paid(settings):
+    assert catalog_provider(recognize("https://www.youtube.com/@Example"), "yt-dlp") == "yt-dlp"
     with pytest.raises(SourceError):
-        catalog_provider(recognize("https://www.youtube.com/@Example"), "yt-dlp")
+        catalog_provider(recognize("https://x.com/example/status/1234567890123456789"), "yt-dlp")
     asr_plan = estimate(settings, URL, provider="yt-dlp", transcript=TranscriptMode.ASR)
     assert asr_plan.data["estimated_cost_usd"] == 0
     assert asr_plan.data["audio_provider"] == "yt-dlp"
@@ -453,3 +454,43 @@ def test_invalid_caption_encoding_is_a_contract_error(settings, monkeypatch):
     monkeypatch.setattr(provider, "_run", run)
     with pytest.raises(ContractError, match="UTF-8"):
         provider.get_captions(item)
+
+
+def test_ytdlp_catalog_channel(settings, monkeypatch):
+    provider = YtDlpProvider(settings)
+    playlist = {
+        "entries": [
+            {"id": "dQw4w9WgXcQ", "title": "Test Title 1", "duration": 100, "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"},
+            {"id": "Example0001", "title": "Test Title 2", "duration": 200, "url": "https://www.youtube.com/watch?v=Example0001"},
+        ],
+        "channel": "Test Channel",
+        "playlist_count": 2,
+    }
+    monkeypatch.setattr(provider, "_run", lambda source, args, op: json.dumps(playlist))
+    page = provider.list_items(recognize("https://www.youtube.com/@example"), page_size=2)
+    assert len(page.items) == 2
+    assert page.items[0].source.id == "dQw4w9WgXcQ"
+    assert page.items[0].title == "Test Title 1"
+    assert page.items[0].duration_seconds == 100
+    assert page.title == "Test Channel"
+
+
+def test_ytdlp_respects_local_max_output_bytes(settings, monkeypatch):
+    seen_max_bytes = []
+
+    def run(argv, **kwargs):
+        seen_max_bytes.append(kwargs.get("max_bytes"))
+        if "--dump-single-json" in argv:
+            return ProcessResult(0, json.dumps(INFO), "")
+        template = argv[argv.index("-o") + 1]
+        Path(template.replace("%(ext)s", "zh.json3")).write_text(json.dumps(BODY))
+        return ProcessResult(0, "", "")
+
+    settings.local.max_output_bytes = 33_554_432
+    monkeypatch.setattr("soota.providers.ytdlp.shutil.which", lambda _: "/test/yt-dlp")
+    monkeypatch.setattr("soota.providers.ytdlp.run_process", run)
+    result = ingest(settings, URL, provider="yt-dlp", transcript=TranscriptMode.CAPTIONS_ONLY, max_cost=0)
+    assert result.ok
+    assert seen_max_bytes == [33_554_432, 33_554_432]
+
+

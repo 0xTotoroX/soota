@@ -25,5 +25,7 @@ PLATFORM_CAPABILITIES: dict[str, dict[str, CapabilitySet]] = {
 
 
 def capabilities_for(source: SourceRef) -> CapabilitySet:
+    if source.bilibili_part is not None:
+        return CapabilitySet()
     by_kind = PLATFORM_CAPABILITIES.get(source.platform, {})
     return by_kind.get(source.kind, CapabilitySet())

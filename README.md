@@ -4,9 +4,11 @@
 
 源码和配套 Skill 统一在 LoreLab 的 `modules/soota/` 开发，独立 Soota 仓库由同步流程生成，保留原有提交历史。使用 Soota 不需要安装 LoreLab；独立安装、升级与开发入口见[维护说明](docs/maintenance.md)。
 
-Soota 是本地优先的内容采集与解析 CLI。`ingest --want` 将视频、音频、字幕、文章正文、图片和数据接入同一套任务与内容包；输入清单和集合复用单项流程，任务保留预算、已完成产物和恢复点。默认保存原文 context。需要保存分析、笔记或阅读文章时，由 Agent 写作并提交给 LoreLab content，Soota 不生成这些语义产物。
+Soota 是本地优先的文件采集 CLI。`ingest --want` 将视频、音频、字幕、文章正文、图片和数据接入同一套任务与内容包；输入清单和集合复用单项流程，任务保留预算、已完成产物和恢复点。默认 `--want source`，只保留实际取得的一种来源文件及获取证据，不要求同时生成 SRT、JSON、MD，也不提取或编写 context。LoreLab 负责提取来源、组织 Agent 全文审阅，把单来源可读文稿保存为资料中的 `context.md`。显式旧目标和冻结任务保留兼容。需要保存分析、笔记或阅读文章时，由 Agent 写作并提交给 LoreLab content，Soota 不生成这些语义产物。
 
-YouTube/Bilibili 字幕按平台和能力的费用规则选择来源，支持手动优先级；Monid 和 treg 为可选付费 Provider，免费来源默认优先。确认无字幕时按字幕模式选择本地转写。其他正文和媒体使用已绑定的原生工具或共享媒体处理器。MCP 当前默认停用。动态发现某个命令，不代表它已经接入所有标准产物或通过当前网站验收。
+YouTube/Bilibili 字幕按平台和能力的费用规则选择来源，支持手动优先级；Monid 和 treg 为可选付费 Provider，免费来源默认优先。source 不因缺少字幕而隐式转写；旧转写任务仍按冻结模式恢复。芒果 TV 通过 yt-dlp、百度网盘通过只读 `baidu` Provider 获取已有字幕，不隐式生成或转写，见[平台字幕说明](docs/platform-captions.md)。其他正文和媒体使用已绑定的原生工具或共享媒体处理器。MCP 当前默认停用。动态发现某个命令，不代表它已经接入所有标准产物或通过当前网站验收。
+
+腾讯视频、优酷与爱奇艺国内站可通过 `streaming` 读取已有独立字幕；临时播放页在打开视频前确认原生静音。芒果使用 `yt-dlp`，百度网盘使用 `baidu`。这些平台不生成字幕、不隐式转写，详见[平台已有字幕](docs/platform-captions.md)。
 
 常用组合、输入格式和恢复方法见 [统一内容任务](docs/tasks.md)，语义分析、笔记、文章、大纲、整包导出及知识学习交付由 LoreLab 负责，见[工作流迁移说明](docs/knowledge.md)，高层职责见 [处理流程](docs/providers.md#处理流程与职责)。既有 `inspect`、`catalog`、`features`、`api` 和运行时管理入口继续保留，详见 [功能与费用策略](docs/features.md)、[终端教程](docs/terminal-tutorial.md) 和 [TikHub 接口说明](docs/tikhub-api.md)。
 
@@ -25,6 +27,8 @@ uv run soota doctor --json
 OpenCLI 需要 Node.js、Chrome 和 Browser Bridge 扩展。可用 `uv run soota runtime update --json` 安装最新稳定运行时，再用 `uv run soota runtime connect --json` 启动所选版本并等待扩展连接。无需安装 opencli-mcp。
 
 `yt-dlp` Provider 需要 PATH 中可用的 `yt-dlp`。默认读取 Chrome 登录态；`SOOTA_YTDLP_COOKIES_BROWSER` 可指定 yt-dlp 浏览器/profile，设为空可关闭 Cookie 读取，`SOOTA_YTDLP_BINARY` 可指定程序路径。`captions-only` 只下载字幕；`auto` 确认无字幕时会下载音频并本地转写。可显式使用 `soota ingest "视频 URL" --provider yt-dlp --transcript captions-only --max-cost 0 --json`，支持 YouTube 和 B 站。yt-dlp 由原安装工具维护，不在三个外部 Provider 的自动更新范围内。
+
+`soota proxy` 支持 yt-dlp 的自定义代理、按平台手动选择、限流后的有界备用切换和持久冷却，默认同平台串行并保留请求间隔。可复用本机代理软件监听地址；macOS 也可只读本机节点并独立选择和切换，不改其他应用当前节点；浏览器及第三方 API 的出口由对应软件/服务控制。详见[代理出口](docs/proxy.md)。
 
 音频来源默认是 yt-dlp，可用 `--audio-provider downie` 明确选择本机 Downie，或 `--audio-provider tikhub` 选择付费音频接口。Downie 的一次性完成回调设置及当前 CLI 流程图见 [Provider 路由](docs/providers.md#路由和费用)。
 

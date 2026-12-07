@@ -35,7 +35,7 @@ from soota.providers.treg.client import TregClient
 from soota.providers.treg.client import load_key as treg_key
 from soota.secrets import load_tikhub_api_key
 
-NAMES = ("opencli-mcp", "opencli", "yt-dlp", "tikhub", "monid", "treg")
+NAMES = ("opencli-mcp", "opencli", "yt-dlp", "baidu", "streaming", "tikhub", "monid", "treg")
 CAPABILITIES = ("inspect", "captions", "catalog", "api", "audio")
 
 
@@ -97,11 +97,19 @@ def quote_rows(
                 paths = []
         supported = bool(paths)
         if name not in {"tikhub", "monid", "treg"}:
+            from soota.providers.baidu import capabilities_for as baidu_caps
             from soota.providers.opencli import capabilities_for as opencli_caps
             from soota.providers.opencli_mcp import capabilities_for as mcp_caps
+            from soota.providers.streaming import capabilities_for as streaming_caps
             from soota.providers.ytdlp import capabilities_for as ytdlp_caps
 
-            caps = {"opencli": opencli_caps, "opencli-mcp": mcp_caps, "yt-dlp": ytdlp_caps}[name](source)
+            caps = {
+                "opencli": opencli_caps,
+                "opencli-mcp": mcp_caps,
+                "yt-dlp": ytdlp_caps,
+                "baidu": baidu_caps,
+                "streaming": streaming_caps,
+            }[name](source)
             supported = (name == "yt-dlp") if capability == "audio" else bool(getattr(caps, capability, False))
         values: list[float] = []
         reason = None

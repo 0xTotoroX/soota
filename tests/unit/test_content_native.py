@@ -135,6 +135,22 @@ def test_convert_contract_can_be_reused_by_future_command(tmp_path):
         raw=[{"title": "T", "content": "B"}], provider="opencli", operation="future/article", workdir=tmp_path
     )
     assert native.convert_content(result, "https://example.test/a", result_schema="inline-markdown").body == "B"
+    assert native.convert_content(result, "https://example.test/a").body == "B"
+    thread = NativeOperation(
+        raw=[{"Role": "user", "Text": "Hello"}, {"Role": "assistant", "Text": "World"}],
+        provider="opencli",
+        operation="chatgpt/read",
+        workdir=tmp_path,
+    )
+    assert native.convert_content(thread, "chatgpt/read").body == "user: Hello\n\nassistant: World"
+    kv = NativeOperation(
+        raw=[{"field": "title", "value": "K"}, {"field": "content", "value": "V"}],
+        provider="opencli",
+        operation="36kr/article",
+        workdir=tmp_path,
+    )
+    converted = native.convert_content(kv, "36kr/article")
+    assert converted.title == "K" and converted.body == "V" and converted.format == "text"
 
 
 def test_no_automatic_fallback_after_dispatch(settings, tmp_path, install):

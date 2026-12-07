@@ -4,6 +4,7 @@ import base64
 import importlib.util
 import json
 import shutil
+import wave
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,7 @@ from typer.testing import CliRunner
 from soota.artifacts.bundle import (
     artifact_path,
     content_from_markdown,
+    file_sha256,
     load_bundle,
     load_transcript,
     verify_artifacts,
@@ -22,10 +24,12 @@ from soota.artifacts.models import BundleV3
 from soota.cli import app
 from soota.config import StorageConfig, load_settings
 from soota.errors import ContractError, InputError
+from soota.media.models import MediaAsset, MediaStream, MediaVerification
 from soota.models import MediaItem, RequestRecord
 from soota.routing import recognize
 from soota.storage.jobs import JobStore, bind_job
 from soota.storage.task_budget import TaskBudget
+from soota.tasks.acquire import MediaBatch
 from soota.tasks.entry import ingest, prepare_task
 from soota.tasks.runner import resume
 from soota.tasks.state import load_spec, task_folder
@@ -82,6 +86,7 @@ config_dir = "must-not-move"
 [storage]
 control_dir = "control"
 jobs_dir = "jobs"
+media_dir = "media"
 [asr]
 device = "cuda"
 [routing]
@@ -101,10 +106,12 @@ profile = "file-profile"
     monkeypatch.setenv("OPENCLI_PROFILE", "env-profile")
     monkeypatch.delenv("SOOTA_PREFERENCES_FILE", raising=False)
     monkeypatch.delenv("SOOTA_CONTROL_DIR", raising=False)
+    monkeypatch.delenv("SOOTA_MEDIA_DIR", raising=False)
     settings = load_settings()
     assert settings.preferences_path == preferences
     assert settings.output_dir == tmp_path / "env-raw"
     assert settings.storage.control_dir == preferences.parent / "control"
+    assert settings.storage.media_dir == preferences.parent / "media"
     assert settings.jobs_dir == tmp_path / "env-jobs"
     assert (settings.config_dir, settings.data_dir, settings.cache_dir) == (config, data, cache)
     assert settings.ledger_path == data / "ledger.jsonl"
@@ -119,12 +126,14 @@ profile = "file-profile"
     assert (config / "config.toml").read_text() == original
     assert (config / "credentials.json").read_text() == '{"synthetic": "preserve-me"}'
     assert not settings.jobs_dir.exists() and not settings.storage.control_dir.exists()
+    monkeypatch.setenv("SOOTA_MEDIA_DIR", str(tmp_path / "env-media"))
+    assert load_settings().storage.media_dir == tmp_path / "env-media"
 
 
 def test_missing_preferences_are_optional_but_invalid_toml_fails(tmp_path, monkeypatch):
     monkeypatch.setenv("SOOTA_CONFIG_DIR", str(tmp_path / "config"))
     monkeypatch.setenv("SOOTA_DATA_DIR", str(tmp_path / "data"))
-    for name in ("SOOTA_JOBS_DIR", "SOOTA_CONTROL_DIR"):
+    for name in ("SOOTA_JOBS_DIR", "SOOTA_CONTROL_DIR", "SOOTA_MEDIA_DIR"):
         monkeypatch.delenv(name, raising=False)
     path = tmp_path / "optional.toml"
     monkeypatch.setenv("SOOTA_PREFERENCES_FILE", str(path))
@@ -270,6 +279,36 @@ def test_v3_subtitle_exports_and_resume_use_raw_paths(split, tmp_path, monkeypat
     assert resume(split, result.data["job_id"]).ok
 
 
+def test_v3_archived_platform_directory_keeps_old_job_resumable(split, tmp_path, monkeypatch):
+    split.output_dir = tmp_path / "资料"
+    internal = tmp_path / ".lorelab"
+    internal.mkdir()
+    (internal / "workspace.json").write_text("{}")
+    source = tmp_path / "captions.srt"
+    source.write_text("1\n00:00:00,000 --> 00:00:01,000\nOriginal sentence.\n")
+    result = ingest(split, str(source), want="transcript", provider="local", subtitle_formats="srt")
+    assert result.ok, result.model_dump()
+    control, old_raw = Path(result.data["output"]), Path(result.data["raw"])
+    manifest = control / "manifest.json"
+    before = manifest.read_bytes()
+    archive = internal / "archives/legacy-platforms" / old_raw.relative_to(split.output_dir)
+    archive.parent.mkdir(parents=True)
+    old_raw.rename(archive)
+    marker = archive / ".legacy-raw-root"
+    marker.write_text(f"{tmp_path / 'other'}\n")
+    assert "missing:captions.srt" in verify_artifacts(control, load_bundle(control))
+    marker.write_text(f"{old_raw}\n")
+    assert verify_artifacts(control, load_bundle(control)) == []
+    assert manifest.read_bytes() == before
+
+    monkeypatch.setattr("soota.tasks.runner.collect_text", lambda *a, **k: pytest.fail("reacquired subtitles"))
+    reopened = resume(split, result.data["job_id"])
+    assert reopened.ok, reopened.model_dump()
+    assert reopened.data["raw"] == str(archive)
+    assert not old_raw.exists()
+    assert json.loads(manifest.read_bytes())["raw_root"] == str(old_raw)
+
+
 def test_overlapping_storage_roots_fail_before_task_writes(split, tmp_path):
     split.storage.control_dir = split.output_dir / ".control"
     with pytest.raises(InputError):
@@ -334,3 +373,143 @@ def test_v3_local_images_and_bundle_reuse_resolve_raw_attachments(split, tmp_pat
     assert f"]({attachment.path})" in (bundle.raw_root / "body.md").read_text()
     assert ingest(split, str(folder), want="context,images", provider="local").ok
     assert verify_artifacts(folder, load_bundle(folder)) == []
+
+
+def test_local_config_loads_preferences_and_env_overrides(tmp_path, monkeypatch):
+    config = tmp_path / "config"
+    config.mkdir()
+    preferences = tmp_path / "preferences.toml"
+    (config / "config.toml").write_text(
+        '[soota]\npreferences_file = "../preferences.toml"\n'
+        '[local]\nbinary = "/global/yt-dlp"\ncookies_browser = "firefox"\nmax_output_bytes = 123456\n'
+    )
+    preferences.write_text(
+        '[local]\nbinary = "/ignored/yt-dlp"\ncookies_browser = "safari"\n'
+        'timeout_seconds = 120\nmax_output_bytes = 33554432\ncache_seconds = 60\n'
+    )
+    monkeypatch.setenv("SOOTA_CONFIG_DIR", str(config))
+    monkeypatch.setenv("SOOTA_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("SOOTA_CACHE_DIR", str(tmp_path / "cache"))
+    for key in (
+        "SOOTA_PREFERENCES_FILE",
+        "SOOTA_YTDLP_BINARY",
+        "SOOTA_YTDLP_COOKIES_BROWSER",
+        "SOOTA_YTDLP_MAX_OUTPUT_BYTES",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    loaded = load_settings(ignore_payment=True)
+    assert loaded.local.binary == "/global/yt-dlp"
+    assert loaded.local.cookies_browser == "firefox"
+    assert loaded.local.timeout_seconds == 120
+    assert loaded.local.max_output_bytes == 33_554_432
+    assert loaded.local.cache_seconds == 60
+
+    monkeypatch.setenv("SOOTA_YTDLP_COOKIES_BROWSER", "")
+    monkeypatch.setenv("SOOTA_YTDLP_MAX_OUTPUT_BYTES", "16777216")
+    overridden = load_settings(ignore_payment=True)
+    assert overridden.local.cookies_browser == ""
+    assert overridden.local.max_output_bytes == 16_777_216
+
+    monkeypatch.setenv("SOOTA_YTDLP_MAX_OUTPUT_BYTES", "512")
+    with pytest.raises(InputError, match="local"):
+        load_settings(ignore_payment=True)
+
+
+def test_media_dir_paths_for_workspace_and_explicit_output(split, tmp_path):
+    workspace = tmp_path / "workspace" / ".lorelab"
+    workspace.mkdir(parents=True)
+    (workspace / "workspace.json").write_text("{}")
+    split.storage.control_dir = workspace / "state" / "content"
+    split.storage.media_dir = tmp_path / "media"
+    source = str(local_source(tmp_path))
+
+    def plan(want, **kwargs):
+        return prepare_task(split, source, want=want, provider="local", **kwargs)
+
+    text = plan("source")
+    assert text.output == workspace / "content" and text.control_dir is None
+    assert plan("transcript").output == split.output_dir
+    media = plan("video,transcript")
+    assert media.output == split.storage.media_dir
+    assert media.control_dir == split.storage.control_dir / "media-files"
+    explicit = plan("audio", output=tmp_path / "explicit")
+    assert explicit.output == tmp_path / "explicit" and explicit.control_dir == split.storage.control_dir
+
+    split.storage.control_dir = None
+    standalone = plan("audio")
+    assert standalone.output == split.storage.media_dir and standalone.control_dir is None
+
+
+@pytest.mark.parametrize("goals", [("transcript", "audio"), ("audio", "transcript")])
+def test_media_dir_separates_control_bundles_for_the_same_source(split, tmp_path, monkeypatch, goals):
+    captions = tmp_path / "captions.srt"
+    captions.write_text("1\n00:00:00,000 --> 00:00:01,000\nOriginal sentence.\n")
+    sound = tmp_path / "synthetic.wav"
+    with wave.open(str(sound), "wb") as stream:
+        stream.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+        stream.writeframes(bytes(16000))
+    asset = MediaAsset(
+        path=sound,
+        kind="audio",
+        format="wav",
+        size=sound.stat().st_size,
+        sha256=file_sha256(sound),
+        streams=[MediaStream(index=0, type="audio")],
+        verification=MediaVerification(),
+        source_provider="local",
+    )
+    monkeypatch.setattr("soota.tasks.runner.collect_media", lambda *a, **kw: MediaBatch(assets=[asset]))
+
+    legacy_source = tmp_path / "legacy.srt"
+    legacy_source.write_bytes(captions.read_bytes())
+    legacy = ingest(split, str(legacy_source), want="audio", provider="local")
+    assert legacy.ok, legacy.model_dump()
+    legacy_manifest = Path(legacy.data["manifest"])
+    legacy_before = legacy_manifest.read_bytes()
+    assert load_spec(split, legacy.data["job_id"]).output == split.output_dir
+
+    split.storage.media_dir = tmp_path / "media"
+    first = ingest(split, str(captions), want=goals[0], provider="local")
+    assert first.ok, first.model_dump()
+    first_manifest = Path(first.data["manifest"])
+    before = first_manifest.read_bytes()
+    second = ingest(split, str(captions), want=goals[1], provider="local")
+    assert second.ok, second.model_dump()
+    assert first_manifest.read_bytes() == before
+
+    results = dict(zip(goals, (first, second), strict=True))
+    text = results["transcript"]
+    assert (Path(text.data["raw"]) / "captions.srt").is_file()
+    assert Path(text.data["raw"]).is_relative_to(split.output_dir)
+    audio = results["audio"]
+    folder = Path(audio.data["output"])
+    assert folder.is_relative_to(split.storage.control_dir / "media-files")
+    bundle = load_bundle(folder)
+    artifact = next(a for a in bundle.artifacts if a.kind == "audio")
+    media_path = artifact_path(folder, bundle, artifact.path)
+    assert media_path.is_relative_to(split.storage.media_dir)
+    assert media_path.read_bytes() == sound.read_bytes()
+    assert verify_artifacts(folder, bundle) == []
+
+    split.storage.media_dir = tmp_path / "different-media"
+    monkeypatch.setattr("soota.tasks.runner.collect_media", lambda *a, **kw: pytest.fail("reacquired frozen audio"))
+    for task in (legacy, audio):
+        resumed = resume(split, task.data["job_id"])
+        assert resumed.ok and resumed.data["manifest"] == task.data["manifest"]
+    assert legacy_manifest.read_bytes() == legacy_before
+    assert not split.storage.media_dir.exists()
+
+
+@pytest.mark.parametrize("unsafe", ["overlap", "symlink"])
+def test_media_control_namespace_rejects_unsafe_roots(split, tmp_path, unsafe):
+    if unsafe == "overlap":
+        split.storage.media_dir = split.storage.control_dir / "raw"
+    else:
+        split.storage.media_dir = tmp_path / "media"
+        split.storage.control_dir.mkdir(parents=True)
+        (split.storage.control_dir / "media-files").symlink_to(tmp_path / "redirected")
+    with pytest.raises(InputError):
+        prepare_task(split, str(local_source(tmp_path)), want="audio", provider="local")
+    assert not split.jobs_dir.exists()
+

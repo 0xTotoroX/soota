@@ -33,6 +33,7 @@ from soota.planning.cli import presets_app
 from soota.platform_support import configure_stdio
 from soota.policy_cli import app as policy_app
 from soota.providers_cli import app as providers_app
+from soota.proxy_cli import app as proxy_app
 from soota.runtime_cli import app as runtime_app
 from soota.tasks.entry import capabilities as capabilities_cmd
 from soota.tasks.entry import ingest as ingest_cmd
@@ -51,7 +52,7 @@ app = typer.Typer(
     cls=UTF8Group,
     add_completion=False,
     no_args_is_help=True,
-    help="Soota：采集正文、字幕和媒体，解析为可追溯的 context。",
+    help="Soota：采集来源文件、字幕和媒体；正文提取与 context 整理由 LoreLab 完成。",
 )
 jobs_app = typer.Typer(help="查看任务与续跑目录采集")
 app.add_typer(jobs_app, name="jobs")
@@ -59,6 +60,7 @@ app.add_typer(api_app, name="api")
 app.add_typer(runtime_app, name="runtime")
 app.add_typer(policy_app, name="policy")
 app.add_typer(providers_app, name="providers")
+app.add_typer(proxy_app, name="proxy")
 app.add_typer(features_app, name="features")
 app.add_typer(updates_app, name="updates")
 app.add_typer(mcp_app, name="mcp")
@@ -111,7 +113,7 @@ def doctor(
 def inspect(
     url: Annotated[str, typer.Argument(help="YouTube 或 Bilibili URL")],
     provider: Annotated[
-        str | None, typer.Option("--provider", help="auto/opencli-mcp/opencli/yt-dlp/tikhub/monid/treg")
+        str | None, typer.Option("--provider", help="auto/opencli-mcp/opencli/yt-dlp/baidu/streaming/tikhub/monid/treg")
     ] = None,
     fallback: Annotated[str | None, typer.Option("--fallback", help="显式允许 tikhub 兜底；仅已验证能力")] = None,
     json_output: Annotated[bool, typer.Option("--json")] = False,
@@ -159,7 +161,8 @@ def estimate(
 def catalog(
     url: Annotated[str, typer.Argument(help="X/YouTube/Bilibili 主页、微信合集 URL 或公众号 gh_xxx")],
     provider: Annotated[
-        str | None, typer.Option("--provider", help="auto/opencli-mcp/opencli/yt-dlp/tikhub/monid/treg/http")
+        str | None,
+        typer.Option("--provider", help="auto/opencli-mcp/opencli/yt-dlp/baidu/streaming/tikhub/monid/treg/http"),
     ] = None,
     fallback: Annotated[str | None, typer.Option("--fallback", help="显式允许 tikhub 兜底；仅已验证能力")] = None,
     max_items: Annotated[int, typer.Option("--max-items", help="本任务累计收录的条数上限")] = 100,
@@ -194,7 +197,7 @@ def ingest(
         str | None,
         typer.Option(
             "--want",
-            help="目标产物，逗号分隔：video/audio/transcript/context/markdown/images/data",
+            help="目标产物，逗号分隔：source（默认）/video/audio/transcript/images/data；旧 context/markdown 兼容",
         ),
     ] = None,
     optional: Annotated[str | None, typer.Option("--optional", help="可选产物，失败不影响必需目标")] = None,
@@ -219,7 +222,8 @@ def ingest(
     vault: Annotated[Path | None, typer.Option("--vault", hidden=True, help="显式 Obsidian Vault 目录")] = None,
     subdir: Annotated[str, typer.Option("--subdir", hidden=True, help="Vault 内目录，不猜测分类")] = "Soota",
     provider: Annotated[
-        str | None, typer.Option("--provider", help="auto/opencli/yt-dlp/tikhub/monid/treg/weir/http/local/downie")
+        str | None,
+        typer.Option("--provider", help="auto/opencli/yt-dlp/baidu/streaming/tikhub/monid/treg/weir/http/local/downie")
     ] = None,
     fallback: Annotated[str | None, typer.Option("--fallback", help="显式允许 tikhub 兜底；仅已验证能力")] = None,
     transcript: Annotated[TranscriptMode, typer.Option("--transcript")] = TranscriptMode.AUTO,

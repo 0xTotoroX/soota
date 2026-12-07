@@ -2,13 +2,17 @@
 
 `ingest` 接受链接、本地文件、输入清单和已有内容包，通过 `--want` 选择目标产物。每个条目使用相同的获取、处理和保存流程；同一批任务共享费用上限，并保留逐项进度。
 
-默认获取供 Agent 使用的原文 context，不润色、合段、总结或生成文章。未启用分离存储时，没有 `--want` 的原有 YouTube/Bilibili 单视频命令保留旧输出契约；显式目标及新输入默认使用 v2 内容包。显式设置 `storage.control_dir` 后，新 ingest 请求使用 v3 双根包。高层职责图见 [处理流程与职责](providers.md#处理流程与职责)。
+默认目标为 `source`：只保存实际取得的一种来源文件及获取证据，不提取正文、不生成 context，也不为每个视频补齐 SRT/JSON/MD。文件采集与文稿完整性分开验收，后续由 LoreLab 提取和 Agent 全文审阅。已有字幕不可得时不自动下载音频或运行 ASR。新 source 包使用独立的 `source-files/<platform>/<id>/`，避免修改旧控制包；启用 `storage.control_dir` 时来源文件位于内部控制根，未启用时使用指定输出目录。LoreLab `content prepare-context/write-context` 将成文后的 `context.md` 交付到资料目录。
+
+显式旧 `context/markdown/transcript` 目标、旧 pipeline 及冻结任务继续按下文的 v1/v2/v3 产物契约恢复；这些逐句技术 context 不是新版资料文稿。显式设置 `storage.control_dir` 后使用 v3 双根包，不搬动已有任务。高层职责图见 [处理流程与职责](providers.md#处理流程与职责)。
 
 Windows 的任务文件、缓存和恢复输入按 UTF-8 读写，任务锁与共享预算使用内核互斥，恢复不会清除预留。需要外部 yt-dlp 下载或 FFmpeg 提取／合轨的媒体目标，因无法保证硬文件字节上限而明确停止；不会将必需目标降为可选，也不会回退为无上限调用。已有媒体、字幕和直接 HTTP 文件的边界见 [Windows 运行](providers.md#windows-运行)。
 
 ## 可选的分离存储
 
 `[soota].output_dir` / `SOOTA_OUTPUT_DIR` / `--output` 指定原件根；显式设置 `[storage].control_dir`（或 `SOOTA_CONTROL_DIR`）后，新请求使用 v3 控制包。两个根下按平台与来源 ID 保存条目：原件根只有正文、时间轴字幕、所选字幕导出、图片、媒体和原始数据；控制根保存 manifest、context、结构化正文/字幕、后续分析和机器回执。根不能重叠。已有 v1/v2 包与冻结任务不自动迁移。
+
+可选的 `[storage].media_dir` 为含 `video` 或 `audio` 目标的新任务指定整包原件根，`SOOTA_MEDIA_DIR` 可以覆盖配置，显式 `--output` 优先。仅采集字幕或 `source` 的任务沿用原路径。默认路由切换到不同的媒体原件根时，媒体原件根必须与已配置的控制根分离，媒体任务使用 `control_dir/media-files/` 作为控制根。同时请求的原始字幕等产物也随该任务保存。已有任务按原冻结路径恢复。
 
 v3 manifest 的 `raw_root` 是条目的显式绝对原件根，`artifacts[].storage` 为 `raw` 或 `control`，`path` 始终是对应根内的相对路径；每项仍登记大小和 SHA-256。使用 `artifact_path(folder, bundle, name)` 读取产物，不能直接把所有相对路径拼到 manifest 目录。加载、验证、媒体复用、字幕导出与 LoreLab 接续共用该接口。原件或控制根中的越界、符号链接逃逸及已修改文件会阻止复用或覆盖。
 
@@ -26,7 +30,7 @@ v3 manifest 的 `raw_root` 是条目的显式绝对原件根，`artifacts[].stor
 | 从 Cubox 收藏或已有内容包整理多源文章、写入并核对 | 外部 `lorelab knowledge` | [迁移说明](knowledge.md) |
 | 从明确选定的已有文章制作学习大纲 | 外部 `lorelab study` | [迁移说明](knowledge.md) |
 
-知识任务和学习任务是显式请求的流程，不修改普通 ingest 默认停在原文 context 的行为。`note/article/analysis/outline` 及目的地导出由 LoreLab content 实现；LoreLab 的 `knowledge/study` 管理知识文章、学习与交付回读。分类、查重和合并由 Agent 审阅，publish 不自动覆盖合并旧笔记。内容判断和写作由 Agent 完成，程序只做确定性处理与核验。
+知识任务和学习任务是显式请求的流程，不修改普通 ingest 默认停在来源文件的行为。`note/article/analysis/outline` 及目的地导出由 LoreLab content 实现；LoreLab 的 `knowledge/study` 管理知识文章、学习与交付回读。分类、查重和合并由 Agent 审阅，publish 不自动覆盖合并旧笔记。内容判断和写作由 Agent 完成，程序只做确定性处理与核验。
 
 ## 选择目标
 
@@ -52,6 +56,7 @@ soota ingest "文章 URL" --want context --optional images --max-cost 0 --json
 
 | `--want` | 交付内容 |
 | --- | --- |
+| `source` | 默认目标；一种实际取得的来源文件，保留原格式，正文提取交给 LoreLab |
 | `video` | 经过媒体验证的视频文件；默认要求音轨，可明确使用 `--allow-silent` |
 | `audio` | 独立音频文件；已有合格视频时可从中提取 |
 | `transcript` | 字幕及 `--subtitle-format` 指定的导出文件 |
@@ -60,13 +65,15 @@ soota ingest "文章 URL" --want context --optional images --max-cost 0 --json
 | `images` | 实际取得并验证的图片；图文正文使用相对附件链接 |
 | `data` | 原生读取结果或该输入的结构化数据；不自动猜测任意 JSON 的正文含义 |
 
-新 Soota 任务的 `--want` / `--optional` 仅接受以上七种采集目标。保存网站已有文章正文使用 `context` 或 `markdown`；语义文章、分析、笔记和大纲交给 LoreLab content，CLI 不调用大模型。
+新 Soota 任务默认选择 `source`；保存可读资料文章使用 LoreLab `prepare-context/write-context`。上表 `context/markdown` 仅保留显式旧请求的兼容行为；语义文章、分析、笔记和大纲交给 LoreLab content，CLI 不调用大模型。
 
 `--language` 要求实际字幕语言，不能用语言未知或其他语言的轨道冒充。本地字幕未提供可靠语言元数据时保留未知，不按默认偏好填成中文。`--min-height` 指定视频最低高度，`--max-bytes` 限制单个媒体文件大小。字幕导出支持 `srt,vtt,txt,json`；缺少时间轴时可以导出 TXT/JSON，不能生成虚构时间的 SRT/VTT。
 
 包含 `--optional` 时，整批必需目标及其依赖先执行；全部完成后再用剩余额度取得可选产物。必需阶段失败则跳过可选阶段，不自动重试失败条目。两个阶段共用原任务、有效产物和预算预留，避免可选下载挤占后续条目的必需费用。
 
 字幕模式沿用 `auto`、`captions-only`、`asr`、`none`：`auto` 只在确认无字幕时进入本地转写，`asr` 明确要求语音转写，`none` 不请求字幕。只取元数据可用 `inspect` 或 `--want data`；没有可复用正文且禁止取得字幕或转写时，CLI 会报告缺少目标产物。
+
+芒果 TV 单视频及百度网盘个人播放页通过同一任务管线获取 `transcript/context` 并导出字幕。芒果使用 `yt-dlp`，百度使用 `baidu`，支持选择 OpenCLI 或 Ego 的现有登录态。腾讯、优酷、爱奇艺国内站单视频使用 `streaming`，浏览器在导航前确认原生静音。以上平台只读已有字幕，`auto` 也不进入音频或 ASR；显式 `asr` 会被拒绝。链接范围、账号核对与实测边界见[平台字幕](platform-captions.md)。
 
 ## Provider 优先级
 

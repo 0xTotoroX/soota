@@ -20,7 +20,7 @@ STALE_WARNING = "字幕原文已变化，保留的 content.md 可能过时；未
 
 
 def bundle_dir(output_root: Path, item: MediaItem) -> Path:
-    return output_root / item.source.platform / item.source.id
+    return output_root / item.source.platform / item.source.storage_id
 
 
 def write_bundle(

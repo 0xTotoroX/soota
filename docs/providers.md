@@ -14,7 +14,7 @@ Downie、macOS Keychain 和 Apple Silicon MLX 是可选 Mac 功能，不能阻�
 
 ## 处理流程与职责
 
-这张图按职责展示 Soota 的采集、处理、产物与恢复。每个框包含内部的工具、格式和失败处理；只有请求的目标需要某一步时才执行它。默认文字采集到 context 结束，媒体目标直接交付文件。语义产物和导出由外部 LoreLab content 执行，知识整理和学习复习分别由明确请求触发。
+这张图按职责展示 Soota 的采集、处理、产物与恢复。每个框包含内部的工具、格式和失败处理；只有请求的目标需要某一步时才执行它。新 source 采集只交付一种实际来源文件，不调用正文解析或 context 渲染；LoreLab 接收文件后提取并组织 Agent 成文。媒体目标直接交付文件。下图中转换/context 分支保留供显式旧目标和冻结任务兼容。语义产物和导出由外部 LoreLab content 执行，知识整理和学习复习分别由明确请求触发。
 
 ```mermaid
 flowchart TD
@@ -49,6 +49,7 @@ flowchart TD
 | 采集任务编排 | 有序枚举与去重；有界条目并行，同目录串行；传播上下文，锁内合并进度，复用产物，中断收尾；全批请求前预留 | `tasks/runner.py`、`tasks/scheduler.py`、`tasks/enumeration.py`、`tasks/state.py`、`storage/task_budget.py`、`storage/credit_budget.py` |
 | 报价与排序 | 按能力核对全链价格；共享时效缓存，在线执行过期刷新，离线仅估价 | `providers/quotes.py`、`providers/priority.py` |
 | 内容获取 | 按能力选择 Provider，取得原生数据、正文、字幕或媒体；保留真实获取状态 | `providers/`、`content/native.py`、`tasks/acquire.py` |
+| 本机代理出口 | yt-dlp 节点选择、跨进程串行节流、持久冷却与显式启用的有界切换；不更换 Provider | `proxy.py`、`proxy_cli.py`；见[代理出口](proxy.md) |
 | 内容处理 | 字幕格式统一、本地转写、正文结构转换及媒体处理；默认不做语义改写 | `transcripts/`、`content/`、`media/` |
 | 校验与保存产物 | 校验文件与媒体，登记 v2/v3 产物、来源及校验值，保护既有源文和文章 | `media/probe.py`、`artifacts/bundle.py` |
 | 外部语义处理 | Agent 阅读与写作；LoreLab 校验正文指纹、task/item 身份与证据，保存语义产物 | `lorelab content ingest/resume/render`，LoreLab Skill |
@@ -94,13 +95,19 @@ LoreLab 接收 Soota 内容包并通过 Cubox、幕布各自的 CLI 组织知识
 
 使用 `--provider yt-dlp` 显式选择。旧 `--provider soota`、旧默认来源配置和未过期的 YouTube 缓存仍可读取；新输出统一标记 `yt-dlp`。Soota 程序名和 `SOOTA_YTDLP_*` 环境变量不变。
 
-支持 YouTube/Bilibili 单视频元数据和字幕，通过外部 yt-dlp 执行。`inspect`、`ingest`、`youtube.video.detail` 和 `bilibili.video.detail` 按能力使用它；同时支持转写用的音频下载。统一任务的媒体页面提取和 YouTube 播放列表枚举另外复用 yt-dlp；这些入口不扩张该字幕适配器的双平台契约。B 站当前使用默认分 P。`official` 表示网站的非自动字幕轨道，不保证作者上传前未使用 AI。
+支持 YouTube/Bilibili/芒果 TV 单视频元数据和字幕，通过外部 yt-dlp 执行。`inspect`、`ingest`、`youtube.video.detail` 和 `bilibili.video.detail` 按能力使用它；YouTube/Bilibili 另支持转写用的音频下载。统一任务的媒体页面提取和 YouTube 播放列表枚举另外复用 yt-dlp；这些入口不扩张字幕适配器的已接入平台。B 站当前使用默认分 P。`official` 表示网站的非自动字幕轨道，不保证作者上传前未使用 AI。
+
+芒果普通字幕的人工/AI 类型保留为 `unknown`。百度网盘通过独立 `baidu` Provider 复用 OpenCLI 或 Ego 登录态，只读已有字幕清单，不改安装包。这些平台都不隐式生成字幕、下载音频或 ASR；链接、账号隔离缓存和错误边界见[平台已有字幕](platform-captions.md)。
 
 B 站 `ai-*` 轨道归为自动字幕；弹幕不作为字幕。登录提示会报错停止，不冒充“没有字幕”，也不触发付费兜底。
 
 字幕优先匹配请求语言，其次同语系；同一语言匹配级别优先非自动轨道。没有匹配语言时选择其他现有轨道，输出记录实际语言和轨道类型。不保存签名字幕 URL、请求头或 Cookie；根据所选轨道实际提供的格式，依次选择 JSON3、VTT、TTML、SRV3、SRV2、SRV1、SRT、XML、TXT 中的一份；转换不遍历其他格式。B 站通常提供 SRT。临时文件读取为原始正文后删除，正文交给统一转换层。缓存按程序路径、浏览器选择和请求语言的散列隔离，保留 300 秒；同一 profile 切换账号后需使用新的缓存目录。
 
 `SOOTA_YTDLP_BINARY` 指定程序，默认 PATH 中的 `yt-dlp`；`SOOTA_YTDLP_COOKIES_BROWSER` 使用 yt-dlp 的浏览器/profile 语法，默认 `chrome`，空字符串关闭 Cookie 读取。若提示 B 站字幕需要登录，先核对实际读取的 Chrome profile；`chrome` 自动选择的 profile 不一定是当前登录 B 站的 profile。个人选择仅从环境变量注入。Provider 适配随 Soota 更新；外部 yt-dlp 由其原安装工具维护，Downie 由应用自身更新。`updates apply` 不升级这两者。
+
+### 视频站字幕 Provider
+
+`--provider streaming` 通过原生静音的 OpenCLI 自有标签，读取腾讯、优酷与爱奇艺国内站已有独立字幕。`browser.py` / `browser_muted.js` 承载静音和有界传输，`streaming.py` / `streaming_browser.js` 校验视频/权限并取得原始轨道，正文仍由 `transcripts/formats/` 解析。空轨道保持未知；不生成字幕或取得转写音频。运行要求、格式与限制见[平台已有字幕](platform-captions.md#腾讯视频优酷与爱奇艺国内站)。 腾讯含单份完整 VTT 的已结束点播字幕清单由共享传输层展开，正文仍交统一转换器；多分片、加密及未知时间映射停止。
 
 ## Monid、treg 与优先级
 
@@ -174,7 +181,7 @@ timeout_seconds = 900
 
 默认等待上限为 900 秒，可通过 `[audio].timeout_seconds` 修改。未收到标记时返回 `download_pending`，不会取消 Downie 队列，也不会重复提交。重新运行会等待原任务；需要先在 Downie 中处理登录、下载错误或脚本设置。若前面已由 TikHub 确认无字幕，未完成任务保存该决定，恢复时不再次付费查询字幕。普通旧 `missing` 缓存不具备这种恢复语义。
 
-默认采集到 context 即结束，不自动生成阅读文章或分析。各工具字幕格式、选择偏好及后续处理边界见 [字幕格式与 context](subtitle-formats.md)。
+新采集默认到来源文件即结束；LoreLab 负责正文提取及资料文稿。旧 context 及字幕转换流程继续兼容，不自动重写历史文章。各工具字幕格式、选择偏好及后续处理边界见 [字幕格式与 context](subtitle-formats.md)。
 
 ## 最近快照、缓存和账号
 
@@ -198,6 +205,17 @@ metadata_cache_seconds = 300
 ```
 
 `SOOTA_OPENCLI_BINARY` 和 `OPENCLI_PROFILE` 可覆盖对应配置。OpenCLI 使用已登录 Chrome 的 Browser Bridge。`soota runtime connect` 启动所选运行时并等待扩展连接；`soota doctor` 的程序安装检查不等于网站登录已验证。
+
+```toml
+[local]
+# binary = "yt-dlp"
+# cookies_browser = "chrome"
+timeout_seconds = 90
+max_output_bytes = 8388608
+cache_seconds = 300
+```
+
+`SOOTA_YTDLP_BINARY`、`SOOTA_YTDLP_COOKIES_BROWSER` 和 `SOOTA_YTDLP_MAX_OUTPUT_BYTES` 可覆盖对应配置；偏好文件（`preferences_file`）仅允许覆盖 `timeout_seconds`、`max_output_bytes` 和 `cache_seconds`。
 
 ```toml
 [opencli_mcp]
@@ -254,7 +272,8 @@ uv run soota runtime rollback --json
 | `providers/mcp_client.py` | 本地 stdio MCP 会话、响应大小与超时控制 |
 | `providers/opencli_mcp.py` | opencli-mcp 只读命令白名单、结果规范化和缓存 |
 | `providers/soota.py` | 旧 Python Provider 导入的兼容入口 |
-| `providers/ytdlp.py` | 双平台元数据、字幕探测、原始字幕格式选择和音频获取 |
+| `providers/ytdlp.py` | YouTube/Bilibili/芒果字幕探测和格式选择；前两者另支持音频 |
+| `providers/baidu.py` / `baidu_browser.js` | 百度网盘只读字幕、OpenCLI/Ego 传输与账号/文件隔离缓存 |
 | `providers/audio.py` | 音频来源选择与条件费用预估 |
 | `providers/downie.py` | Downie 任务提交、恢复、完成标记与音轨提取 |
 | `providers/downie_complete.sh` | Downie 下载完成后的受限目录回调 |
@@ -280,6 +299,6 @@ uv run soota runtime rollback --json
 
 ## 字幕契约
 
-OpenCLI 使用 `bilibili subtitle BV_ID --lang ... -f json` 和 `youtube transcript VIDEO_ID --mode raw --lang ... -f json`。字幕片段映射为稳定 seg ID 和毫秒时间戳，缓存按实际浏览器上下文及请求语言分区；没有字幕的结果不持久化成可用字幕缓存。上游可能选用另一种语言，JSON 不包含真实轨道类型/语言，故 `source=unknown`、`language=null`，不冒充人工字幕或请求语言。Bilibili 当前使用默认分P。运行时兼容检查也包含这两个命令。
+OpenCLI 使用 `bilibili subtitle BV_ID --lang ... -f json` 和 `youtube transcript VIDEO_ID --mode raw --lang ... -f json`。字幕片段映射为稳定 seg ID 和毫秒时间戳，缓存按实际浏览器上下文及请求语言分区；没有字幕的结果不持久化成可用字幕缓存。上游可能选用另一种语言，JSON 不包含真实轨道类型/语言，故 `source=unknown`、`language=null`，不冒充人工字幕或请求语言。B 站 BV 链接含 `?p=N` 且 `N>1` 时，元数据与字幕均传 `--page N` 并核对分 P 和 CID。缓存及来源目录以 `<BV号>-p<N>` 隔离。其他字幕 Provider 只在默认分 P 上可用。
 
 自动测试覆盖适配器契约与故障分支；真实可用性还取决于浏览器版本、登录状态和网站响应。

@@ -18,13 +18,14 @@ from soota.errors import InputError, SootaError
 from soota.models import SourceRef, TranscriptMode
 from soota.providers.priority import NAMES, quote_rows, rank_quotes, rule_for
 from soota.providers.quotes import quote_scope
+from soota.routing import CAPTION_ONLY_PLATFORMS, VIDEO_PLATFORMS
 from soota.tasks.dependencies import acquisition_goals, task_stages
 from soota.tasks.inputs import source_for
 from soota.tasks.models import InputSpec, TaskSpec
 from soota.tasks.policy import task_settings
 
 PAID = {"tikhub", "monid", "treg"}
-TEXT = {"context", "markdown", "transcript"}
+TEXT = {"source", "context", "markdown", "transcript"}
 
 
 def scope_for(spec: TaskSpec) -> str:
@@ -105,7 +106,7 @@ def _native(settings: SootaSettings, spec: TaskSpec, seed: InputSpec, source: So
     from soota.content.native_bindings import CONTENT_BINDINGS, MEDIA_BINDINGS, URL_ROW_BINDINGS
 
     native = operation.removeprefix("opencli.").replace(".", "/")
-    supported = {"data"}
+    supported = {"source", "data"}
     if native in CONTENT_BINDINGS:
         supported.update({"context", "markdown", "images"})
     if native in MEDIA_BINDINGS:
@@ -193,7 +194,9 @@ def _steps(settings: SootaSettings, spec: TaskSpec, seed: InputSpec) -> list[dic
         return [_local(settings, source, "direct-media", [name] if name in {"http", "yt-dlp"} else [])]
     rows: list[dict[str, Any]] = []
     media_goals, text_goals = acquisition_goals(spec, seed)
-    video = source.platform in {"youtube", "bilibili"} and source.kind in {"video", "shortlink"}
+    video = source.platform in VIDEO_PLATFORMS and source.kind in {"video", "shortlink"}
+    if source.platform in CAPTION_ONLY_PLATFORMS and spec.transcript_mode == TranscriptMode.ASR:
+        raise InputError("该平台当前仅接入已有字幕，不支持该链接的音频转写。")
     if text_goals:
         if video:
             text_settings = settings.model_copy(deep=True)
@@ -207,10 +210,16 @@ def _steps(settings: SootaSettings, spec: TaskSpec, seed: InputSpec) -> list[dic
                         text_settings, spec, source, capability, provider="tikhub", condition="provider_unavailable"
                     )
                 )
-            if spec.transcript_mode in {TranscriptMode.ASR, TranscriptMode.AUTO} and not spec.wants & {
-                "audio",
-                "video",
-            }:
+            if (
+                "source" not in spec.wants
+                and source.platform not in CAPTION_ONLY_PLATFORMS
+                and spec.transcript_mode in {TranscriptMode.ASR, TranscriptMode.AUTO}
+                and not spec.wants
+                & {
+                    "audio",
+                    "video",
+                }
+            ):
                 audio = spec.audio_provider or settings.audio.provider
                 condition = "confirmed_no_captions" if spec.transcript_mode == TranscriptMode.AUTO else "always"
                 rows.append(
@@ -218,6 +227,8 @@ def _steps(settings: SootaSettings, spec: TaskSpec, seed: InputSpec) -> list[dic
                     if audio == "downie"
                     else _quoted(settings, spec, source, "audio", provider=audio, condition=condition)
                 )
+        elif "source" in spec.wants:
+            rows.append(_local(settings, source, "source", ["http"] if spec.provider in {"auto", "http"} else []))
         else:
             names = ["opencli"] if spec.provider == "auto" else [spec.provider]
             names = [name for name in names if name in {"opencli", "weir"}]

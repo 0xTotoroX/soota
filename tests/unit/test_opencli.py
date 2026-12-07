@@ -191,6 +191,30 @@ def test_process_argv_is_literal_and_output_is_bounded():
         run_process([sys.executable, "-c", "import time;time.sleep(2)"], timeout=0.05, max_bytes=1024)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process group killpg only")
+def test_process_ignores_killpg_permission_error_after_child_exit(monkeypatch):
+    from soota.providers import process as process_mod
+
+    real_killpg = process_mod.os.killpg
+    real_popen = process_mod.subprocess.Popen
+    spawned = []
+
+    def tracking_popen(*args, **kwargs):
+        proc = real_popen(*args, **kwargs)
+        spawned.append(proc)
+        return proc
+
+    def fake_killpg(pgid, sig):
+        real_killpg(pgid, sig)
+        spawned[-1].wait(timeout=2)
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(process_mod.subprocess, "Popen", tracking_popen)
+    monkeypatch.setattr(process_mod.os, "killpg", fake_killpg)
+    with pytest.raises(SourceError, match="输出"):
+        run_process([sys.executable, "-c", "print('x'*10000)"], timeout=2, max_bytes=1024)
+
+
 def test_runtime_lock_blocks_update_during_collection(settings):
     runtime = OpenCLIRuntime(settings)
     with runtime.lock(), pytest.raises(SourceError, match="正在执行"):

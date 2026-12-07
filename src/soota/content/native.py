@@ -1,6 +1,6 @@
 """
 [INPUT]: Runtime capability registry, URL and explicit provider.
-[OUTPUT]: Reviewed native operations, body and media results.
+[OUTPUT]: Native operations, bound or generic-fallback body and media results.
 [POS]: Acquisition routing; Weir body fallback only before OpenCLI dispatch.
 [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 """
@@ -139,6 +139,64 @@ def _body(value: Any) -> str:
     return value
 
 
+TEXT_KEYS = ("content", "body", "text", "markdown", "description", "message", "Content", "Text", "Message")
+TITLE_KEYS = ("title", "subject", "name", "thread", "Title", "Thread", "Conversation")
+SPEAKER_KEYS = ("author", "sender", "role", "Author", "Role")
+
+
+def _first_str(mapping: dict[str, Any], keys: tuple[str, ...]) -> str | None:
+    for key in keys:
+        value = mapping.get(key)
+        if isinstance(value, str) and value.strip():
+            return value
+    return None
+
+
+def _generic_content(raw: Any, workdir: Path) -> tuple[str, str, str]:
+    if isinstance(raw, dict):
+        text = _first_str(raw, TEXT_KEYS)
+        if text:
+            return text, _first_str(raw, TITLE_KEYS) or "", "markdown"
+    if isinstance(raw, list) and raw and all(isinstance(item, dict) for item in raw):
+        if all(("field" in item or "Field" in item) and ("value" in item or "Value" in item) for item in raw):
+            lowered = {
+                str(item.get("field", item.get("Field", ""))).lower(): item.get("value", item.get("Value"))
+                for item in raw
+            }
+            text = _first_str(lowered, ("content", "body", "text", "markdown", "description"))
+            if not text:
+                lines = [
+                    f"{item.get('field', item.get('Field'))}: {item.get('value', item.get('Value'))}"
+                    for item in raw
+                    if isinstance(item.get("value", item.get("Value")), str)
+                    and str(item.get("value", item.get("Value"))).strip()
+                ]
+                text = "\n".join(lines)
+            if text and text.strip():
+                title = lowered.get("title") or lowered.get("subject") or lowered.get("name")
+                return text, title if isinstance(title, str) else "", "text"
+        if len(raw) == 1:
+            row = raw[0]
+            saved = row.get("saved")
+            if row.get("status") == "success" and isinstance(saved, str) and saved and saved != "-":
+                path = Path(saved) if Path(saved).is_absolute() else workdir / saved
+                path = _safe_file(path, workdir)
+                if path.suffix.lower() == ".md":
+                    return _body(path.read_text(encoding="utf-8")), _first_str(row, TITLE_KEYS) or "", "markdown"
+            text = _first_str(row, TEXT_KEYS)
+            if text:
+                return text, _first_str(row, TITLE_KEYS) or "", "markdown"
+        blocks: list[str] = []
+        for item in raw:
+            text = _first_str(item, TEXT_KEYS)
+            if text:
+                speaker = _first_str(item, SPEAKER_KEYS)
+                blocks.append(f"{speaker}: {text}" if speaker else text)
+        if blocks:
+            return "\n\n".join(blocks), _first_str(raw[0], TITLE_KEYS) or "", "text"
+    raise InputError("该命令尚无已核实的正文结果契约；原生数据仍可保存。")
+
+
 def convert_content(result: NativeOperation, source_url: str, *, result_schema: str | None = None) -> NativeContent:
     """Bind a reviewed output contract; provider acquisition stays independent of conversion."""
     schema = result_schema or CONTENT_BINDINGS.get(result.operation)
@@ -153,6 +211,8 @@ def convert_content(result: NativeOperation, source_url: str, *, result_schema: 
                 raise ContractError("正文 field/value 有重复字段。")
             row[item["field"]] = item["value"]
         body = _body(row.get("content"))
+        title = row.get("title")
+        fmt = "text"
     elif schema in {"saved-markdown", "inline-markdown"}:
         row = _single_row(result.raw)
         if schema == "saved-markdown":
@@ -173,9 +233,10 @@ def convert_content(result: NativeOperation, source_url: str, *, result_schema: 
                 raise ContractError("Markdown 正文不是 UTF-8。") from exc
         else:
             body = _body(row.get("content"))
+        title = row.get("title")
+        fmt = "markdown"
     else:
-        raise InputError("该命令尚无已核实的正文结果契约；原生数据仍可保存。")
-    title = row.get("title")
+        body, title, fmt = _generic_content(result.raw, result.workdir)
     if not isinstance(title, str):
         raise ContractError("正文标题必须是字符串，允许空标题。")
     return NativeContent(
@@ -187,7 +248,7 @@ def convert_content(result: NativeOperation, source_url: str, *, result_schema: 
         scope="page" if result.operation == "web/read" else "item",
         operation=result.operation,
         attachments=[path for path in result.files if path.suffix.lower() in MEDIA_SUFFIXES],
-        format="text" if schema == "field-value-text" else "markdown",
+        format=fmt,
         warnings=list(result.warnings),
     )
 

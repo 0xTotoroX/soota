@@ -122,8 +122,10 @@ def parse_article(body: str, url: str) -> NativeContent:
                 continue
     albums = {value for value in albums if re.fullmatch(r"[1-9][0-9]*", value)}
 
+    content_scope = "full"
     if content is None:
         if soup.select_one(".share_content_page, #js_article, #img_swiper_content"):
+            content_scope = "preview"
             desc_meta = soup.find("meta", property="og:description")
             desc_text = desc_meta["content"].strip() if desc_meta and desc_meta.get("content") else ""
             desc_text = desc_text.replace(r"\x0a", "\n").replace("\r\n", "\n")
@@ -168,6 +170,7 @@ def parse_article(body: str, url: str) -> NativeContent:
                 pre.append(code)
         markdown = _Converter(heading_style="ATX", strip_pre=None).convert(str(content)).strip() + "\n"
         if not markdown.strip():
+            content_scope = "preview"
             desc_meta = soup.find("meta", property="og:description")
             desc_text = desc_meta["content"].strip() if desc_meta and desc_meta.get("content") else ""
             cover_meta = soup.find("meta", property="og:image")
@@ -190,6 +193,7 @@ def parse_article(body: str, url: str) -> NativeContent:
         "create_time": str(int(published.timestamp())) if published else None,
         "album_ids": sorted(albums),
         "source": source.model_dump(mode="json"),
+        "content_scope": content_scope,
         "html": body,
     }
     return NativeContent(

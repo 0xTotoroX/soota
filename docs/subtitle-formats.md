@@ -15,6 +15,7 @@ treg 条目核对日期：2026-10-28；其余来源记录日期：2026-10-04。�
 | Monid：YouTube / Apify | start/duration/text 片段 JSON | `youtube-transcript` |
 | Monid：Bilibili / TikHub | 同 TikHub Bilibili | `bilibili-json` |
 | TikHub：Bilibili | 字幕信息 JSON，以及字幕地址指向的 B站原生 JSON | 字幕 `body` JSON |
+| streaming：腾讯 / 优酷 / 爱奇艺国内站 | 已有独立文本轨道 | SRT、VTT、XML/TTML；腾讯还可展开含单份完整 VTT 的点播清单，ASS 与多分片字幕明确停止 |
 | Downie 4 | 默认 SRT；可设置保留站点原格式，官方没有列出固定的原始格式全集 | 未接入字幕采集，只作可选媒体／音频来源 |
 | Whisper／MLX Whisper：本地生成 | JSON、SRT、VTT、TXT、TSV；Whisper 当前上游另有 JSONL | JSON 中的识别片段 |
 | faster-whisper：本地生成 | Python 片段迭代器及识别信息；导出文件由调用方负责 | `start/end/text` 片段 |

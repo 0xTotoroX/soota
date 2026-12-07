@@ -83,6 +83,10 @@ def run_process(argv: list[str], *, timeout: float, max_bytes: int, input_bytes:
             os.killpg(process.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
+        except PermissionError:
+            # On macOS XNU, killpg on an exited/zombie session leader raises EPERM instead of ESRCH.
+            if process.poll() is None:
+                raise
         process.wait()
         raise
     finally:

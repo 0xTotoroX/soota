@@ -10,11 +10,45 @@ from soota.providers.opencli import OpenCLIProvider
 from soota.providers.opencli_runtime import OpenCLIRuntime
 from soota.providers.process import ProcessResult
 from soota.routing import recognize
+from soota.tasks.entry import ingest as collect
 from soota.transcripts.conversion import convert_captions
 from tests.unit.test_opencli import BILI, REAL_RUN, fail, video_rows
 
 YOUTUBE = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
 YOUTUBE_DASH_ID = "https://www.youtube.com/watch?v=--Example01&t=16s"
+
+
+def test_bilibili_parts_collect_distinct_sources(settings, monkeypatch):
+    calls = []
+
+    def command(self, site, name, args):
+        part = args[args.index("--page") + 1] if "--page" in args else "1"
+        calls.append((site, name, part))
+        if name == "video":
+            rows = video_rows()
+            if part == "2":
+                rows += [{"field": "page", "value": "2"}, {"field": "cid", "value": "11223344"}]
+            return rows
+        return [{"index": 1, "from": 0, "to": 1, "content": f"字幕 P{part}"}]
+
+    monkeypatch.setattr(OpenCLIProvider, "_run", command)
+    first = collect(settings, BILI, want="source", provider="opencli", max_cost=0)
+    second = collect(settings, f"{BILI}?p=2", want="source", provider="opencli", max_cost=0)
+    assert first.ok and second.ok
+    p1, p2 = (Path(r.data["manifest"]) for r in (first, second))
+    assert p2.parent.name == p1.parent.name + "-p2"
+    assert "字幕 P1" in (p1.parent / "source.json").read_text()
+    assert "字幕 P2" in (p2.parent / "source.json").read_text()
+    metadata = json.loads(p2.read_text())["metadata"]
+    assert metadata["provenance"]["cid"] == "11223344"
+    assert calls == [("bilibili", name, part) for part in ("1", "2") for name in ("video", "subtitle")]
+
+
+def test_bilibili_part_rejects_mismatched_metadata(settings, monkeypatch):
+    monkeypatch.setattr(OpenCLIProvider, "_run", lambda *args: video_rows())
+    result = collect(settings, f"{BILI}?p=2", want="source", provider="opencli", max_cost=0)
+    assert not result.ok
+    assert "分 P 序号" in result.data["items"][0]["errors"][0]["message"]
 
 
 def test_youtube_id_starting_with_dash_uses_canonical_url_for_opencli(settings, monkeypatch):
